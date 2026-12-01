@@ -1,0 +1,1217 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using MiniPdf.IO.Image;
+using MiniPdf.Kernel.Colors;
+using MiniPdf.Kernel.Events;
+using MiniPdf.Kernel.Font;
+using MiniPdf.Kernel.Geom;
+using MiniPdf.Kernel.Pdf;
+using MiniPdf.Kernel.Pdf.Canvas;
+using MiniPdf.Kernel.Pdf.Canvas.Draw;
+using MiniPdf.Kernel.Pdf.Navigation;
+using MiniPdf.Layout;
+using MiniPdf.Layout.Borders;
+using MiniPdf.Layout.Element;
+using MiniPdf.Layout.Properties;
+
+namespace MiniPdf.Html;
+
+/// <summary>Options for <see cref="HtmlConverter"/> (mirrors iText pdfHTML's ConverterProperties).</summary>
+public class ConverterProperties
+{
+    internal string? BaseUri;
+    internal FontProvider? Fonts;
+    internal bool AllowRemote = true;
+    internal PageSize? PageSize;
+    internal float? Margin;
+    internal string? ExtraCss;
+
+    /// <summary>Folder (or URL) used to resolve relative paths of images, stylesheets and fonts.</summary>
+    public ConverterProperties SetBaseUri(string baseUri) { BaseUri = baseUri; return this; }
+    public ConverterProperties SetFontProvider(FontProvider provider) { Fonts = provider; return this; }
+    /// <summary>Registers a font file (creates a default font provider when needed).</summary>
+    public ConverterProperties AddFont(string path, string? family = null)
+    {
+        Fonts ??= new DefaultFontProvider();
+        Fonts.AddFont(path, family);
+        return this;
+    }
+    /// <summary>Allow downloading http(s) images and stylesheets (default true).</summary>
+    public ConverterProperties SetAllowRemoteResources(bool allow) { AllowRemote = allow; return this; }
+    /// <summary>Page size when the CSS has no @page size (default A4).</summary>
+    public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
+    /// <summary>Page margin in points when the CSS has no @page margin (default 36pt = 0.5in).</summary>
+    public ConverterProperties SetDefaultMargin(float points) { Margin = points; return this; }
+    /// <summary>Extra CSS applied after the document's own styles.</summary>
+    public ConverterProperties AddCss(string css) { ExtraCss = (ExtraCss ?? "") + "\n" + css; return this; }
+}
+
+/// <summary>Converts HTML + CSS to PDF using the MiniPdf layout engine (API modelled on iText pdfHTML).</summary>
+public static class HtmlConverter
+{
+    public static void ConvertToPdf(string html, Stream pdfStream, ConverterProperties? props = null) =>
+        ConvertToPdf(html, new PdfWriter(pdfStream), props);
+
+    public static void ConvertToPdf(string html, PdfWriter writer, ConverterProperties? props = null)
+    {
+        var pdf = new PdfDocument(writer);
+        ConvertToPdf(html, pdf, props);
+    }
+
+    /// <summary>Converts into an existing document and closes it.</summary>
+    public static void ConvertToPdf(string html, PdfDocument pdf, ConverterProperties? props = null)
+    {
+        var doc = ConvertToDocument(html, pdf, props);
+        doc.Close();
+    }
+
+    public static void ConvertToPdf(FileInfo htmlFile, FileInfo pdfFile, ConverterProperties? props = null)
+    {
+        props ??= new ConverterProperties();
+        props.BaseUri ??= htmlFile.DirectoryName;
+        using var fs = new FileStream(pdfFile.FullName, FileMode.Create, FileAccess.Write);
+        ConvertToPdf(File.ReadAllText(htmlFile.FullName), fs, props);
+    }
+
+    /// <summary>Converts and returns the open <see cref="Document"/> so more content can be added before closing.</summary>
+    public static Document ConvertToDocument(string html, PdfDocument pdf, ConverterProperties? props = null)
+    {
+        var b = new HtmlBuilder(props ?? new ConverterProperties());
+        var root = HtmlParser.Parse(html);
+        b.Prepare(root);
+        var size = b.PageSize;
+        pdf.SetDefaultPageSize(size);
+        var doc = new Document(pdf, size);
+        doc.SetMargins(b.MarginTop, b.MarginRight, b.MarginBottom, b.MarginLeft);
+        b.InstallPageDecorations(pdf);
+        if (b.Title != null) pdf.GetDocumentInfo().SetTitle(b.Title);
+        foreach (var (k, v) in b.Meta)
+        {
+            if (k == "author") pdf.GetDocumentInfo().SetAuthor(v);
+            else if (k == "description" || k == "subject") pdf.GetDocumentInfo().SetSubject(v);
+            else if (k == "keywords") pdf.GetDocumentInfo().SetKeywords(v);
+        }
+        pdf.GetDocumentInfo().SetCreator("MiniPdf HtmlConverter");
+        foreach (var e in b.Build(root, size.GetWidth() - b.MarginLeft - b.MarginRight)) doc.Add(e);
+        return doc;
+    }
+
+    /// <summary>Converts HTML into layout elements (Paragraph, Table, List, Div, Image ...) without creating a PDF.</summary>
+    public static IList<IBlockElement> ConvertToElements(string html, ConverterProperties? props = null)
+    {
+        var b = new HtmlBuilder(props ?? new ConverterProperties());
+        var root = HtmlParser.Parse(html);
+        b.Prepare(root);
+        return b.Build(root, b.PageSize.GetWidth() - b.MarginLeft - b.MarginRight);
+    }
+}
+
+internal sealed class HtmlBuilder
+{
+    private readonly ConverterProperties _props;
+    private readonly FontProvider _fonts;
+    private readonly List<CssStyleSheet> _sheets = new();
+    private StyleResolver _resolver = null!;
+    private readonly Dictionary<HtmlNode, ComputedStyle> _styles = new();
+    private readonly Dictionary<ComputedStyle, HtmlNode> _nodeOf = new(ReferenceEqualityComparer.Instance);
+    private readonly CssStyleSheet _pageSheet = new();
+    private string _baseDir;
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    public PageSize PageSize = PageSize.A4;
+    public float MarginTop = 36, MarginRight = 36, MarginBottom = 36, MarginLeft = 36;
+    public string? Title;
+    public readonly List<(string, string)> Meta = new();
+    private readonly Dictionary<string, List<CssDeclaration>> _marginBoxes = new();
+    private readonly Dictionary<string, List<CssDeclaration>> _firstMarginBoxes = new();
+    private bool _firstHasBoxes;
+
+    public HtmlBuilder(ConverterProperties props)
+    {
+        _props = props;
+        _fonts = props.Fonts ?? new DefaultFontProvider();
+        if (!_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
+        _baseDir = props.BaseUri ?? Directory.GetCurrentDirectory();
+        if (props.PageSize != null) PageSize = props.PageSize;
+        if (props.Margin is float m) MarginTop = MarginRight = MarginBottom = MarginLeft = m;
+    }
+
+    // ===================================================================== resources
+
+    internal byte[]? Fetch(string url, string? baseDir = null)
+    {
+        try
+        {
+            url = url.Trim();
+            if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                int comma = url.IndexOf(',');
+                if (comma < 0) return null;
+                var meta = url[5..comma];
+                var payload = url[(comma + 1)..];
+                return meta.Contains(";base64", StringComparison.OrdinalIgnoreCase) ? Convert.FromBase64String(payload) : Encoding.UTF8.GetBytes(Uri.UnescapeDataString(payload));
+            }
+            var b = baseDir ?? _baseDir;
+            if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("//"))
+            {
+                if (!_props.AllowRemote) return null;
+                if (url.StartsWith("//")) url = "https:" + url;
+                return Http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+            }
+            if (b.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || b.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return _props.AllowRemote ? Http.GetByteArrayAsync(new Uri(new Uri(b.TrimEnd('/') + "/"), url)).GetAwaiter().GetResult() : null;
+            if (url.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) url = new Uri(url).LocalPath;
+            var path = Path.IsPathRooted(url) ? url : Path.Combine(b, Uri.UnescapeDataString(url.Split('?', '#')[0]));
+            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+        }
+        catch { return null; }
+    }
+
+    private void AddStyleSheet(string css, string baseDir, int depth = 0)
+    {
+        var sheet = CssParser.Parse(css);
+        foreach (var imp in sheet.Imports)
+        {
+            if (depth > 5) break;
+            var data = Fetch(imp, baseDir);
+            if (data != null) AddStyleSheet(Encoding.UTF8.GetString(data), ResolveDir(imp, baseDir), depth + 1);
+        }
+        _sheets.Add(sheet);
+        _pageSheet.PageRules.AddRange(sheet.PageRules);
+        foreach (var ff in sheet.FontFaces) RegisterFontFace(ff, baseDir);
+    }
+
+    private static string ResolveDir(string url, string baseDir)
+    {
+        if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase) || url.StartsWith("data:")) return baseDir;
+        var p = Path.IsPathRooted(url) ? url : Path.Combine(baseDir, url);
+        return Path.GetDirectoryName(p) ?? baseDir;
+    }
+
+    private void RegisterFontFace(List<CssDeclaration> decls, string baseDir)
+    {
+        string? family = null, src = null;
+        bool bold = false, italic = false;
+        foreach (var d in decls)
+        {
+            if (d.Property == "font-family") family = CssValues.Unquote(d.Value);
+            else if (d.Property == "src") src = d.Value;
+            else if (d.Property == "font-weight") bold = d.Value is "bold" or "bolder" || (int.TryParse(d.Value.Split(' ')[0], out var w) && w >= 600);
+            else if (d.Property == "font-style") italic = d.Value is "italic" or "oblique";
+        }
+        if (family == null || src == null) return;
+        foreach (Match m in Regex.Matches(src, @"url\(\s*['""]?([^'"")]+)['""]?\s*\)"))
+        {
+            var data = Fetch(m.Groups[1].Value, baseDir);
+            if (data == null) continue;
+            try { _fonts.AddFont(data, family, bold, italic); return; } catch { /* woff etc. not supported */ }
+        }
+    }
+
+    // ===================================================================== preparation
+
+    public void Prepare(HtmlNode root)
+    {
+        foreach (var n in root.Descendants().ToList())
+        {
+            if (n.Tag == "style" && (n.Attr("media") is null or "" || n.Attr("media")!.Contains("print") || n.Attr("media")!.Contains("all")))
+                AddStyleSheet(n.InnerText, _baseDir);
+            else if (n.Tag == "link" && (n.Attr("rel") ?? "").ToLowerInvariant().Contains("stylesheet") && n.Attr("href") is { } href)
+            {
+                var media = (n.Attr("media") ?? "").ToLowerInvariant();
+                if (media.Length > 0 && !media.Contains("print") && !media.Contains("all")) continue;
+                var data = Fetch(href);
+                if (data != null) AddStyleSheet(Encoding.UTF8.GetString(data), ResolveDir(href, _baseDir));
+            }
+            else if (n.Tag == "title") Title = n.InnerText.Trim();
+            else if (n.Tag == "meta" && n.Attr("name") is { } name && n.Attr("content") is { } content) Meta.Add((name.ToLowerInvariant(), content));
+            else if (n.Tag == "base" && n.Attr("href") is { } bh && !bh.StartsWith("http")) _baseDir = Path.IsPathRooted(bh) ? bh : Path.Combine(_baseDir, bh);
+        }
+        if (_props.ExtraCss != null) AddStyleSheet(_props.ExtraCss, _baseDir);
+        _resolver = new StyleResolver(_sheets);
+        ApplyPageRules();
+    }
+
+    private void ApplyPageRules()
+    {
+        foreach (var rule in _pageSheet.PageRules)
+        {
+            var target = rule.Pseudo == "first" ? _firstMarginBoxes : _marginBoxes;
+            if (rule.Pseudo == "first") _firstHasBoxes = true;
+            if (rule.Pseudo is null)
+            {
+                foreach (var d in rule.Declarations)
+                {
+                    if (d.Property == "size") PageSize = ParsePageSize(d.Value) ?? PageSize;
+                    foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value))
+                    {
+                        var len = CssValues.Length(v, 12, 12, out var pct);
+                        if (pct != null) len = pct.Value / 100f * PageSize.GetWidth();
+                        if (len == null) continue;
+                        switch (p)
+                        {
+                            case "margin-top": MarginTop = len.Value; break;
+                            case "margin-right": MarginRight = len.Value; break;
+                            case "margin-bottom": MarginBottom = len.Value; break;
+                            case "margin-left": MarginLeft = len.Value; break;
+                        }
+                    }
+                }
+            }
+            foreach (var kv in rule.MarginBoxes) target[kv.Key] = kv.Value;
+        }
+    }
+
+    private static PageSize? ParsePageSize(string v)
+    {
+        var t = CssValues.Tokens(v.ToLowerInvariant());
+        PageSize? size = null;
+        bool landscape = t.Contains("landscape");
+        var named = t.FirstOrDefault(x => x is "a0" or "a1" or "a2" or "a3" or "a4" or "a5" or "a6" or "b4" or "b5" or "letter" or "legal" or "ledger" or "tabloid" or "executive");
+        if (named != null)
+            size = named switch
+            {
+                "a0" => PageSize.A0, "a1" => PageSize.A1, "a2" => PageSize.A2, "a3" => PageSize.A3, "a5" => PageSize.A5, "a6" => PageSize.A6,
+                "b4" => PageSize.B4, "b5" => PageSize.B5, "letter" => PageSize.LETTER, "legal" => PageSize.LEGAL, "ledger" => PageSize.LEDGER,
+                "tabloid" => PageSize.TABLOID, "executive" => PageSize.EXECUTIVE, _ => PageSize.A4
+            };
+        else
+        {
+            var lens = t.Select(x => CssValues.Length(x, 12, 12, out _)).Where(x => x != null).Select(x => x!.Value).ToList();
+            if (lens.Count == 1) size = new PageSize(lens[0], lens[0]);
+            else if (lens.Count >= 2) size = new PageSize(lens[0], lens[1]);
+        }
+        if (size == null) return landscape ? PageSize.A4.Rotate() : t.Contains("portrait") ? PageSize.A4 : null;
+        if (landscape && size.GetWidth() < size.GetHeight()) size = size.Rotate();
+        return size;
+    }
+
+    /// <summary>Renders @page margin boxes (@top-center { content: "Page " counter(page) " of " counter(pages) } ...).</summary>
+    public void InstallPageDecorations(PdfDocument pdf)
+    {
+        if (_marginBoxes.Count == 0 && _firstMarginBoxes.Count == 0) return;
+        pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
+        {
+            var page = e.GetPage();
+            int n = e.GetDocument().GetPageNumber(page), total = e.GetDocument().GetNumberOfPages();
+            var boxes = n == 1 && _firstHasBoxes ? MergeFirst() : _marginBoxes;
+            var size = page.GetPageSize();
+            using var canvas = new Canvas(new PdfCanvas(page), size);
+            foreach (var (name, decls) in boxes)
+            {
+                var content = decls.LastOrDefault(d => d.Property == "content")?.Value;
+                if (content == null || content == "none") continue;
+                var text = ContentText(content, n, total);
+                if (text.Length == 0) continue;
+                var st = new ComputedStyle(null);
+                foreach (var d in decls) foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value)) st.Specified[p] = v;
+                st.FontSize = CssValues.Length(st.Get("font-size"), 9, 12, out _) ?? 9;
+                var para = new Paragraph();
+                AddRun(para, text, st, null);
+                bool top = name.StartsWith("top"), left = name.EndsWith("left"), right = name.EndsWith("right");
+                float x = left ? MarginLeft : right ? size.GetWidth() - MarginRight : size.GetWidth() / 2;
+                float y = top ? size.GetTop() - MarginTop / 2 : MarginBottom / 2;
+                var align = left ? TextAlignment.LEFT : right ? TextAlignment.RIGHT : TextAlignment.CENTER;
+                canvas.ShowTextAligned(para, x, y, align, VerticalAlignment.MIDDLE);
+            }
+        });
+    }
+
+    private Dictionary<string, List<CssDeclaration>> MergeFirst()
+    {
+        var d = new Dictionary<string, List<CssDeclaration>>(_marginBoxes);
+        foreach (var kv in _firstMarginBoxes) d[kv.Key] = kv.Value;
+        return d;
+    }
+
+    private static string ContentText(string content, int page, int total)
+    {
+        var sb = new StringBuilder();
+        foreach (Match m in Regex.Matches(content, @"""((?:[^""\\]|\\.)*)""|'((?:[^'\\]|\\.)*)'|counter\(\s*(pages?)\s*(?:,\s*([\w-]+))?\s*\)"))
+        {
+            if (m.Groups[1].Success || m.Groups[2].Success) sb.Append(Regex.Unescape((m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value)));
+            else
+            {
+                int v = m.Groups[3].Value == "pages" ? total : page;
+                var style = m.Groups[4].Success ? m.Groups[4].Value : "decimal";
+                sb.Append(FormatCounter(v, style));
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatCounter(int v, string style) => style switch
+    {
+        "lower-roman" => List.Number(ListNumberingType.ROMAN_LOWER, v),
+        "upper-roman" => List.Number(ListNumberingType.ROMAN_UPPER, v),
+        "lower-alpha" or "lower-latin" => List.Number(ListNumberingType.ENGLISH_LOWER, v),
+        "upper-alpha" or "upper-latin" => List.Number(ListNumberingType.ENGLISH_UPPER, v),
+        "khmer" => new string(v.ToString().Select(c => (char)('០' + (c - '0'))).ToArray()),
+        _ => v.ToString()
+    };
+
+    // ===================================================================== styles
+
+    private ComputedStyle Style(HtmlNode n)
+    {
+        if (_styles.TryGetValue(n, out var s)) return s;
+        var parent = n.Parent != null && n.Parent.Tag != "#document" ? Style(n.Parent) : null;
+        if (n.IsText) return parent ?? new ComputedStyle(null);
+        s = _resolver.Compute(n, parent);
+        _styles[n] = s;
+        _nodeOf[s] = n;
+        return s;
+    }
+
+    private static readonly HashSet<string> BlockDisplays = new()
+    {
+        "block", "list-item", "table", "flex", "grid", "flow-root", "table-caption", "table-row-group", "table-header-group",
+        "table-footer-group", "table-row", "table-cell", "inline-table"
+    };
+
+    private bool IsBlock(HtmlNode n)
+    {
+        if (n.IsText) return false;
+        var d = Style(n).Display;
+        if (BlockDisplays.Contains(d)) return true;
+        if (n.Tag == "img" || n.Tag == "br") return false;
+        // an inline element that contains blocks is laid out as a block
+        return n.Children.Any(c => !c.IsText && Style(c).Display != "none" && IsBlock(c));
+    }
+
+    // ===================================================================== fonts
+
+    private readonly Dictionary<(string, bool, bool), (PdfFont font, bool sb, bool si, PdfFont[] fallbacks)> _fontCache = new();
+
+    private (PdfFont font, bool simBold, bool simItalic, PdfFont[] fallbacks) FontFor(ComputedStyle st)
+    {
+        var families = st.Get("font-family") ?? "";
+        bool bold = st.IsBold, italic = st.IsItalic;
+        var key = (families, bold, italic);
+        if (_fontCache.TryGetValue(key, out var c)) return c;
+        PdfFont? primary = null;
+        bool sb = false, si = false;
+        var fallbacks = new List<PdfFont>();
+        foreach (var fam in CssParser.SplitTopLevel(families, ','))
+        {
+            var f = _fonts.Find(CssValues.Unquote(fam), bold, italic, out var b1, out var i1);
+            if (f == null) continue;
+            if (primary == null) { primary = f; sb = b1; si = i1; }
+            else if (!fallbacks.Contains(f)) fallbacks.Add(f);
+        }
+        primary ??= _fonts.GetDefault(bold, italic, out sb, out si);
+        // registered embedded fonts (e.g. a Khmer font) and the standard fonts cover remaining characters
+        foreach (var f in _fonts.EmbeddedFallbacks(bold).Concat(_fonts.StandardFallbacks()))
+            if (f != primary && !fallbacks.Contains(f)) fallbacks.Add(f);
+        var r = (primary, sb, si, fallbacks.ToArray());
+        _fontCache[key] = r;
+        return r;
+    }
+
+    // ===================================================================== building
+
+    private float _contentWidth;
+
+    public List<IBlockElement> Build(HtmlNode root, float contentWidth)
+    {
+        _contentWidth = contentWidth;
+        var body = root.Find("body") ?? root.Find("html") ?? root;
+        var bodyStyle = body == root ? new ComputedStyle(null) : Style(body);
+        var children = Blocks(body, bodyStyle, contentWidth);
+        if (body == root) return children;
+        // body box: margins, padding, background
+        var div = new Div();
+        foreach (var c in children) div.Add(c);
+        ApplyBox(div, bodyStyle, contentWidth, isBody: true);
+        CollapseIntoParent(div, children, bodyStyle);
+        return new List<IBlockElement> { div };
+    }
+
+    /// <summary>Converts the children of <paramref name="parent"/> into block elements.</summary>
+    private List<IBlockElement> Blocks(HtmlNode parent, ComputedStyle parentStyle, float avail)
+    {
+        var result = new List<IBlockElement>();
+        InlineCtx? inline = null;
+
+        void FlushInline()
+        {
+            if (inline != null && inline.HasContent) result.Add(inline.P);
+            inline = null;
+        }
+
+        foreach (var child in parent.Children)
+        {
+            if (child.IsText)
+            {
+                if (inline == null && string.IsNullOrWhiteSpace(child.Text) && !(parentStyle.Get("white-space") ?? "").StartsWith("pre")) continue;
+                inline ??= NewInline(parentStyle);
+                AddText(inline, child.Text, parentStyle);
+                continue;
+            }
+            var st = Style(child);
+            if (st.Display == "none" || st.Get("visibility") == "hidden" && child.Tag != "body") continue;
+            if (st.Get("position") is "absolute" or "fixed" && child.Tag is not ("table" or "img")) { /* laid out in flow */ }
+            if (!IsBlock(child) || child.Tag == "br" && inline != null)
+            {
+                inline ??= NewInline(parentStyle);
+                AddInline(inline, child, st, avail);
+                continue;
+            }
+            FlushInline();
+            if (st.Get("page-break-before") == "always" && result.Count > 0) result.Add(new AreaBreak());
+            else if (st.Get("page-break-before") == "always" && parent.Tag == "body") result.Add(new AreaBreak());
+            var block = Block(child, st, avail);
+            if (block != null) result.AddRange(block);
+            if (st.Get("page-break-after") == "always") result.Add(new AreaBreak());
+        }
+        FlushInline();
+        // a leading page break in body is meaningless (except to force page 2 on purpose)
+        if (result.Count > 0 && result[0] is AreaBreak && parent.Tag == "body") result.RemoveAt(0);
+        CollapseSiblingMargins(result);
+        return result;
+    }
+
+    private List<IBlockElement>? Block(HtmlNode n, ComputedStyle st, float avail)
+    {
+        float inner = InnerWidth(st, avail);
+        switch (n.Tag)
+        {
+            case "table":
+                return WithCaption(n, st, avail, Table(n, st, avail));
+            case "ul":
+            case "ol":
+            case "menu":
+            case "dir":
+                return new List<IBlockElement> { ListOf(n, st, avail) };
+            case "hr":
+                return new List<IBlockElement> { Hr(st, avail) };
+            case "img":
+            {
+                var img = ImageOf(n, st, inner);
+                if (img == null) return null;
+                ApplyBox(img, st, avail, image: true);
+                return new List<IBlockElement> { img };
+            }
+        }
+        if (st.Display == "table") return WithCaption(n, st, avail, Table(n, st, avail));
+        if (st.Display is "flex" or "inline-flex" && !(st.Get("flex-direction") ?? "row").StartsWith("column")) return FlexRow(n, st, avail);
+        if (st.Display is "grid" or "inline-grid" && st.Get("grid-template-columns") is { } gtc) return GridRows(n, st, avail, gtc);
+        bool hasBlocks = n.Children.Any(c => !c.IsText && Style(c).Display != "none" && IsBlock(c));
+        if (!hasBlocks)
+        {
+            var ctx = NewInline(st);
+            foreach (var c in n.Children)
+            {
+                if (c.IsText) AddText(ctx, c.Text, st);
+                else
+                {
+                    var cs = Style(c);
+                    if (cs.Display == "none") continue;
+                    AddInline(ctx, c, cs, inner);
+                }
+            }
+            var p = ctx.P;
+            ApplyBox(p, st, avail);
+            if (n.Tag is "h1" or "h2" or "h3" or "h4" or "h5" or "h6") p.SetKeepWithNext(true);
+            if (!ctx.HasContent)
+            {
+                // empty block: keep its box (height/borders/background) but no text line
+                float minH = st.Length("height") ?? st.Length("min-height") ?? 0;
+                if (minH <= 0 && st.Color("background-color") == null && !HasBorder(st)) { return MarginOnly(st, avail); }
+            }
+            return new List<IBlockElement> { p };
+        }
+        var div = new Div();
+        var kids = Blocks(n, st, inner);
+        foreach (var k in kids) div.Add(k);
+        ApplyBox(div, st, avail);
+        CollapseIntoParent(div, kids, st);
+        ApplyTextProps(div, st);
+        return new List<IBlockElement> { div };
+    }
+
+    private List<IBlockElement>? MarginOnly(ComputedStyle st, float avail)
+    {
+        float mt = st.Length("margin-top", avail) ?? 0, mb = st.Length("margin-bottom", avail) ?? 0;
+        if (mt + mb <= 0) return null;
+        var d = new Div();
+        d.SetMargins(Math.Max(mt, mb), 0, 0, 0);
+        return new List<IBlockElement> { d };
+    }
+
+    private List<IBlockElement> WithCaption(HtmlNode n, ComputedStyle st, float avail, IBlockElement table)
+    {
+        var list = new List<IBlockElement>();
+        var cap = n.Children.FirstOrDefault(c => c.Tag == "caption");
+        IBlockElement? capP = null;
+        if (cap != null)
+        {
+            var cs = Style(cap);
+            var ctx = NewInline(cs);
+            foreach (var c in cap.Children) { if (c.IsText) AddText(ctx, c.Text, cs); else AddInline(ctx, c, Style(c), avail); }
+            ApplyBox(ctx.P, cs, avail);
+            capP = ctx.P;
+        }
+        bool bottom = cap != null && Style(cap).Get("caption-side") == "bottom";
+        if (capP != null && !bottom) { capP.SetProperty(Property.KEEP_WITH_NEXT, true); list.Add(capP); }
+        list.Add(table);
+        if (capP != null && bottom) list.Add(capP);
+        return list;
+    }
+
+    // ===================================================================== inline content
+
+    private sealed class InlineCtx
+    {
+        public Paragraph P = null!;
+        public bool LastSpace = true;
+        public bool HasContent;
+        public PdfAction? Link;
+        public string? PendingDestination;
+    }
+
+    private InlineCtx NewInline(ComputedStyle st)
+    {
+        var p = new Paragraph();
+        p.SetMargins(0, 0, 0, 0);
+        ApplyTextProps(p, st);
+        return new InlineCtx { P = p };
+    }
+
+    /// <summary>Paragraph-level text properties: alignment, line height, indent, base font for empty lines.</summary>
+    private void ApplyTextProps<T>(T el, ComputedStyle st) where T : ElementPropertyContainer<T>
+    {
+        var align = (st.Get("text-align") ?? "left").ToLowerInvariant();
+        el.SetTextAlignment(align switch { "center" => TextAlignment.CENTER, "right" or "end" => TextAlignment.RIGHT, "justify" => TextAlignment.JUSTIFIED, _ => TextAlignment.LEFT });
+        var lh = st.Get("line-height") ?? "normal";
+        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, 1.2f));
+        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul));
+        else if (st.Percent("line-height") is float pct) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, pct / 100f));
+        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh));
+        var (font, _, _, fallbacks) = FontFor(st);
+        el.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
+        if (st.Color("color") is { } col) el.SetFontColor(col);
+        if (el is Paragraph p && st.Length("text-indent", _contentWidth) is float ti && ti != 0) p.SetFirstLineIndent(ti);
+    }
+
+    private void AddText(InlineCtx ctx, string text, ComputedStyle st)
+    {
+        var ws = (st.Get("white-space") ?? "normal").ToLowerInvariant();
+        string t = text;
+        if (ws is "pre" or "pre-wrap" or "break-spaces")
+        {
+            t = t.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (ws == "pre") t = t.Replace(' ', ' ').Replace("\n", "\n");
+        }
+        else
+        {
+            if (ws == "pre-line") t = Regex.Replace(t.Replace("\r\n", "\n"), @"[ \t\f]+", " ");
+            else t = Regex.Replace(t, @"[ \t\n\r\f]+", " ");
+            if (ctx.LastSpace && t.StartsWith(' ')) t = t[1..];
+            if (ws == "nowrap") t = t.Replace(' ', ' ');
+        }
+        if (t.Length == 0) return;
+        t = (st.Get("text-transform") ?? "none") switch
+        {
+            "uppercase" => t.ToUpperInvariant(),
+            "lowercase" => t.ToLowerInvariant(),
+            "capitalize" => Regex.Replace(t, @"(^|[\s\- ])(\p{Ll})", m => m.Groups[1].Value + m.Groups[2].Value.ToUpperInvariant()),
+            _ => t
+        };
+        ctx.LastSpace = t.EndsWith(' ') || t.EndsWith('\n');
+        if (!string.IsNullOrWhiteSpace(t)) ctx.HasContent = true;
+        var run = AddRun(ctx.P, t, st, ctx.Link);
+        if (ctx.PendingDestination != null) { run.SetDestination(ctx.PendingDestination); ctx.PendingDestination = null; }
+    }
+
+    private Text AddRun(Paragraph p, string text, ComputedStyle st, PdfAction? link)
+    {
+        var run = new Text(text);
+        var (font, simBold, simItalic, fallbacks) = FontFor(st);
+        run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
+        if (simBold) run.SetBold();
+        if (simItalic) run.SetItalic();
+        float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
+        var color = st.Color("color", out var alpha) ?? ColorConstants.BLACK;
+        if (alpha * opacity < 1) run.SetFontColor(color, alpha * opacity); else run.SetFontColor(color);
+        var deco = st.Get("text-decoration") ?? "";
+        // text-decoration is not inherited in CSS but propagates to descendants; walk the ancestors
+        for (var a = st; a != null && deco.Length == 0; a = a.Parent) deco = a.Specified.TryGetValue("text-decoration", out var dv) ? dv : "";
+        if (deco.Contains("underline")) run.SetUnderline();
+        if (deco.Contains("line-through")) run.SetLineThrough();
+        if (deco.Contains("overline")) run.SetUnderline(null, 0.75f, 0, 0, 0.8f);
+        var va = st.Get("vertical-align");
+        if (va == "super") run.SetTextRise(st.FontSize * 0.45f);
+        else if (va == "sub") run.SetTextRise(-st.FontSize * 0.25f);
+        else if (va != null && CssValues.Length(va, st.FontSize, st.RootFontSize, out _) is float rise && rise != 0) run.SetTextRise(rise);
+        if (st.Length("letter-spacing") is float ls && ls != 0) run.SetCharacterSpacing(ls);
+        if (st.Length("word-spacing") is float wsp && wsp != 0) run.SetWordSpacing(wsp);
+        if (st.Display is "inline" or "inline-block" && st.Specified.ContainsKey("background-color") && st.Color("background-color", out var ba) is { } bg && ba > 0)
+        {
+            float pl = st.Length("padding-left") ?? 0, pr = st.Length("padding-right") ?? 0, pt = st.Length("padding-top") ?? 0, pb = st.Length("padding-bottom") ?? 0;
+            if (pl + pr + pt + pb > 0) run.SetBackgroundColor(bg, pl, pt, pr, pb); else run.SetBackgroundColor(bg, ba);
+        }
+        if (link != null) run.SetAction(link);
+        p.Add(run);
+        return run;
+    }
+
+    private void AddInline(InlineCtx ctx, HtmlNode n, ComputedStyle st, float avail)
+    {
+        if (st.Display == "none") return;
+        if (n.Id.Length > 0) ctx.PendingDestination = n.Id;
+        if (n.Tag == "a" && n.Attr("name") is { } aname && aname.Length > 0) ctx.PendingDestination = aname;
+        switch (n.Tag)
+        {
+            case "br":
+                ctx.P.Add(new Text("\n").SetFont(FontFor(st).font).SetFontSize(st.FontSize));
+                ctx.LastSpace = true;
+                ctx.HasContent = true;
+                return;
+            case "wbr":
+                ctx.P.Add(new Text("​"));
+                return;
+            case "img":
+            {
+                var img = ImageOf(n, st, avail);
+                if (img != null) { ctx.P.Add(img); ctx.HasContent = true; ctx.LastSpace = false; }
+                else if (n.Attr("alt") is { Length: > 0 } alt) AddText(ctx, alt, st);
+                return;
+            }
+            case "input":
+            {
+                var type = (n.Attr("type") ?? "text").ToLowerInvariant();
+                if (type is "hidden") return;
+                string box = type switch
+                {
+                    "checkbox" => n.Attr("checked") != null ? "[x]" : "[ ]",
+                    "radio" => n.Attr("checked") != null ? "(•)" : "( )",
+                    "submit" or "button" or "reset" => $" {n.Attr("value") ?? (type == "reset" ? "Reset" : "Submit")} ",
+                    "password" => new string('•', Math.Max(6, (n.Attr("value") ?? "").Length)),
+                    _ => $" {n.Attr("value") ?? n.Attr("placeholder") ?? ""} ".PadRight(18, ' ')
+                };
+                FormRun(ctx, box, st, type is "text" or "email" or "number" or "tel" or "date" or "password" or "search" or "url");
+                return;
+            }
+            case "select":
+            {
+                var opt = n.Descendants().FirstOrDefault(o => o.Tag == "option" && o.Attr("selected") != null) ?? n.Descendants().FirstOrDefault(o => o.Tag == "option");
+                FormRun(ctx, $" {opt?.InnerText.Trim() ?? ""} ▾ ", st, true);
+                return;
+            }
+            case "textarea":
+                FormRun(ctx, n.InnerText, st, true);
+                return;
+            case "button":
+                FormRun(ctx, $" {n.InnerText.Trim()} ", st, false);
+                return;
+            case "svg":
+            case "canvas":
+            case "video":
+            case "audio":
+            case "iframe":
+            case "object":
+                return;
+        }
+        var saveLink = ctx.Link;
+        if (n.Tag == "a" && n.Attr("href") is { } href)
+        {
+            if (href.StartsWith('#')) ctx.Link = href.Length > 1 ? PdfAction.CreateGoTo(href[1..]) : null;
+            else if (!href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) ctx.Link = PdfAction.CreateURI(href);
+        }
+        foreach (var c in n.Children)
+        {
+            if (c.IsText) AddText(ctx, c.Text, st);
+            else
+            {
+                var cs = Style(c);
+                if (cs.Display == "none") continue;
+                AddInline(ctx, c, cs, avail);
+            }
+        }
+        ctx.Link = saveLink;
+    }
+
+    private void FormRun(InlineCtx ctx, string text, ComputedStyle st, bool field)
+    {
+        var run = AddRun(ctx.P, text, st, ctx.Link);
+        run.SetBackgroundColor(field ? new DeviceRgb(0xF3, 0xF3, 0xF3) : new DeviceRgb(0xE0, 0xE0, 0xE0), 1, 1, 1, 1);
+        if (field) run.SetUnderline(new DeviceRgb(0x76, 0x76, 0x76), 0.6f, 0, -2, 0);
+        ctx.HasContent = true;
+        ctx.LastSpace = false;
+    }
+
+    // ===================================================================== images
+
+    private Image? ImageOf(HtmlNode n, ComputedStyle st, float avail)
+    {
+        var src = n.Attr("src");
+        if (string.IsNullOrEmpty(src)) return null;
+        var data = Fetch(src);
+        if (data == null || !ImageDataFactory.IsSupportedType(data)) return null;
+        ImageData id;
+        try { id = ImageDataFactory.Create(data); } catch { return null; }
+        var img = new Image(id);
+        float natW = id.Width * CssValues.PxToPt, natH = id.Height * CssValues.PxToPt;
+        float? w = st.Length("width", avail), h = st.Length("height");
+        if (st.Get("width") == "auto") w = null;
+        if (st.Get("height") == "auto") h = null;
+        float? maxW = st.Length("max-width", avail);
+        if (w == null && h == null) { w = natW; h = natH; }
+        else if (w == null) w = natW * h!.Value / natH;
+        else if (h == null) h = natH * w.Value / natW;
+        if (maxW is float mw && w > mw) { h = h * mw / w; w = mw; }
+        if (w > avail && avail > 0) { h = h * avail / w; w = avail; }
+        img.ScaleAbsolute(w!.Value, h!.Value);
+        float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
+        if (opacity < 1) img.SetOpacity(opacity);
+        return img;
+    }
+
+    // ===================================================================== hr
+
+    private IBlockElement Hr(ComputedStyle st, float avail)
+    {
+        float width = st.Length("border-top-width") ?? 0.75f;
+        if ((st.Get("border-top-style") ?? "solid") == "none") width = st.Length("height") ?? 0;
+        var color = st.Color("border-top-color") ?? st.Color("background-color") ?? st.Color("color") ?? new DeviceRgb(0xA0, 0xA0, 0xA0);
+        var line = new LineSeparator(new SolidLine(Math.Max(width, 0.01f)).SetColor(color));
+        line.SetMargins(st.Length("margin-top") ?? 6, 0, st.Length("margin-bottom") ?? 6, 0);
+        if (st.Length("width", avail) is float w)
+        {
+            line.SetWidth(st.Percent("width") is float pct ? UnitValue.CreatePercentValue(pct) : UnitValue.CreatePointValue(w));
+            var ml = st.Get("margin-left");
+            line.SetHorizontalAlignment(ml == "0" || ml == "0px" ? HorizontalAlignment.LEFT : HorizontalAlignment.CENTER);
+        }
+        return line;
+    }
+
+    // ===================================================================== lists
+
+    private IBlockElement ListOf(HtmlNode n, ComputedStyle st, float avail)
+    {
+        var type = (st.Get("list-style-type") ?? (n.Tag == "ol" ? "decimal" : "disc")).ToLowerInvariant();
+        var (font, _, _, _) = FontFor(st);
+        List list = type switch
+        {
+            "decimal" => new List(ListNumberingType.DECIMAL),
+            "decimal-leading-zero" => new List(ListNumberingType.DECIMAL_LEADING_ZERO),
+            "lower-alpha" or "lower-latin" => new List(ListNumberingType.ENGLISH_LOWER),
+            "upper-alpha" or "upper-latin" => new List(ListNumberingType.ENGLISH_UPPER),
+            "lower-roman" => new List(ListNumberingType.ROMAN_LOWER),
+            "upper-roman" => new List(ListNumberingType.ROMAN_UPPER),
+            "lower-greek" => new List(ListNumberingType.GREEK_LOWER),
+            "khmer" => new List(ListNumberingType.DECIMAL),
+            _ => new List()
+        };
+        if (type == "circle") list.SetListSymbol(font.ContainsGlyph('◦') ? "◦" : "o");
+        else if (type == "square") list.SetListSymbol(font.ContainsGlyph('▪') ? "▪" : "•");
+        else if (type == "none") list.SetListSymbol("");
+        else if (type == "disc") list.SetListSymbol("•");
+        if (n.Attr("start") is { } start && int.TryParse(start, out var si)) list.SetItemStartIndex(si);
+        ApplyTextProps(list, st);
+
+        float padLeft = st.Length("padding-left", avail) ?? 30;
+        float marginLeft = st.Length("margin-left", avail) ?? 0;
+        float indent = type == "none" ? 0 : Math.Min(Math.Max(padLeft, 6), 18 + st.FontSize * 0.5f);
+        list.SetSymbolIndent(indent);
+        list.SetListSymbolAlignment(HorizontalAlignment.RIGHT);
+        list.SetMargins(st.Length("margin-top", avail) ?? 0, st.Length("margin-right", avail) ?? 0, st.Length("margin-bottom", avail) ?? 0,
+            Math.Max(0, marginLeft + padLeft - indent));
+        if (st.Color("background-color") is { } bg) list.SetBackgroundColor(bg);
+        float inner = Math.Max(10, avail - marginLeft - padLeft);
+        foreach (var c in n.Children)
+        {
+            if (c.IsText) continue;
+            var cs = Style(c);
+            if (cs.Display == "none") continue;
+            var item = new ListItem();
+            var blocks = c.Tag == "li" || cs.Display == "list-item" ? Blocks(c, cs, inner) : Block(c, cs, inner) ?? new List<IBlockElement>();
+            if (blocks.Count == 0) blocks.Add(new Paragraph(" ").SetMargin(0));
+            if (blocks[0].GetOwnProperty(Property.MARGIN_TOP) is null) blocks[0].SetProperty(Property.MARGIN_TOP, 0f);
+            foreach (var b in blocks) item.Add(b);
+            if (c.Tag == "li")
+            {
+                float mt = cs.Length("margin-top") ?? 0, mb = cs.Length("margin-bottom") ?? 0;
+                item.SetMargins(mt, 0, mb, 0);
+                if (cs.Color("background-color") is { } ib) item.SetBackgroundColor(ib);
+                if (c.Id.Length > 0) item.SetDestination(c.Id);
+            }
+            list.Add(item);
+        }
+        if (n.Id.Length > 0) list.SetDestination(n.Id);
+        return list;
+    }
+
+    // ===================================================================== tables
+
+    private sealed class CellInfo { public HtmlNode Node = null!; public int Row, Col, RowSpan, ColSpan; }
+
+    private IBlockElement Table(HtmlNode n, ComputedStyle st, float avail)
+    {
+        // collect rows by section
+        var sections = new List<(string kind, List<HtmlNode> rows)>();
+        void CollectRows(HtmlNode parent, string kind)
+        {
+            var rows = new List<HtmlNode>();
+            foreach (var c in parent.Children)
+            {
+                if (c.IsText || Style(c).Display == "none") continue;
+                if (c.Tag == "tr" || Style(c).Display == "table-row") rows.Add(c);
+                else if (c.Tag is "thead" or "tbody" or "tfoot") { if (rows.Count > 0) { sections.Add((kind, rows)); rows = new(); } CollectRows(c, c.Tag); }
+            }
+            if (rows.Count > 0) sections.Add((kind, rows));
+        }
+        CollectRows(n, "tbody");
+        var header = sections.Where(s => s.kind == "thead").SelectMany(s => s.rows).ToList();
+        var footer = sections.Where(s => s.kind == "tfoot").SelectMany(s => s.rows).ToList();
+        var body = sections.Where(s => s.kind == "tbody").SelectMany(s => s.rows).ToList();
+        // a table whose first rows contain only <th> (and no thead) repeats them like a header
+        var firstCells = body.Count > 1 ? body[0].Children.Where(c => !c.IsText).ToList() : new List<HtmlNode>();
+        if (header.Count == 0 && firstCells.Count > 0 && firstCells.All(c => c.Tag == "th") && firstCells.All(c => (c.Attr("rowspan") ?? "1") == "1"))
+        { header.Add(body[0]); body.RemoveAt(0); }
+
+        int numCols = 0;
+        var layouts = new Dictionary<HtmlNode, List<CellInfo>>();
+        foreach (var rows in new[] { header, body, footer })
+        {
+            var carry = new List<int>();
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var cells = new List<CellInfo>();
+                int col = 0;
+                foreach (var c in rows[r].Children.Where(c => !c.IsText && (c.Tag is "td" or "th" || Style(c).Display == "table-cell")))
+                {
+                    while (col < carry.Count && carry[col] > 0) col++;
+                    int cs = Math.Clamp(int.TryParse(c.Attr("colspan"), out var x) ? x : 1, 1, 1000);
+                    int rs = Math.Clamp(int.TryParse(c.Attr("rowspan"), out var y) ? (y == 0 ? rows.Count - r : y) : 1, 1, 1000);
+                    cells.Add(new CellInfo { Node = c, Row = r, Col = col, RowSpan = rs, ColSpan = cs });
+                    while (carry.Count < col + cs) carry.Add(0);
+                    for (int k = col; k < col + cs; k++) carry[k] = Math.Max(carry[k], rs);
+                    col += cs;
+                }
+                numCols = Math.Max(numCols, Math.Max(col, carry.Count));
+                layouts[rows[r]] = cells;
+                for (int k = 0; k < carry.Count; k++) if (carry[k] > 0) carry[k]--;
+            }
+        }
+        numCols = Math.Max(1, numCols);
+
+        // column widths: <col> elements, then the first row with explicit widths
+        float? tableW = st.Length("width", avail);
+        if (st.Get("width") == "auto") tableW = null;
+        bool fullWidth = st.Percent("width") is >= 99.5f;
+        var colW = new (float? pt, float? pct)[numCols];
+        var colNodes = n.Descendants().Where(d => d.Tag == "col").ToList();
+        int ci = 0;
+        foreach (var cn in colNodes)
+        {
+            var cs = Style(cn);
+            int span = int.TryParse(cn.Attr("span"), out var sp) ? sp : 1;
+            for (int k = 0; k < span && ci < numCols; k++, ci++) colW[ci] = (cs.Length("width"), cs.Percent("width"));
+        }
+        foreach (var row in header.Concat(body).Take(3))
+            foreach (var cell in layouts[row].Where(c => c.ColSpan == 1 && c.Col < numCols))
+            {
+                if (colW[cell.Col].pt != null || colW[cell.Col].pct != null) continue;
+                var cs = Style(cell.Node);
+                if (cs.Get("width") is null or "auto") continue;
+                float extra = (cs.Length("padding-left") ?? 0) + (cs.Length("padding-right") ?? 0);
+                colW[cell.Col] = (cs.Length("width") is float w ? w + extra : null, cs.Percent("width"));
+            }
+
+        Table table;
+        if (colW.All(c => c.pt != null || c.pct != null))
+        {
+            float tw = tableW ?? avail;
+            var widths = colW.Select(c => c.pct != null ? UnitValue.CreatePercentValue(c.pct.Value) : UnitValue.CreatePointValue(c.pt!.Value)).ToArray();
+            if (widths.Any(u => u.IsPercentValue()) && widths.Any(u => u.IsPointValue()))
+                widths = colW.Select(c => UnitValue.CreatePointValue(c.pt ?? c.pct!.Value / 100f * tw)).ToArray();
+            table = new Table(widths);
+            if (tableW != null) table.SetWidth(fullWidth ? UnitValue.CreatePercentValue(100) : UnitValue.CreatePointValue(tableW.Value));
+        }
+        else
+        {
+            table = new Table(numCols);
+            if (fullWidth) table.UseAllAvailableWidth();
+            else if (tableW != null) table.SetWidth(st.Percent("width") is float tp ? UnitValue.CreatePercentValue(tp) : UnitValue.CreatePointValue(tableW.Value));
+        }
+
+        float cellAvail = (tableW ?? avail) / numCols;
+        void AddRows(List<HtmlNode> rows, Action<Cell> add)
+        {
+            var occupied = new HashSet<(int, int)>();
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var rowStyle = Style(rows[r]);
+                foreach (var info in layouts[rows[r]])
+                {
+                    var cell = MakeCell(info, rowStyle, cellAvail * info.ColSpan);
+                    add(cell);
+                    for (int rr = r; rr < r + info.RowSpan; rr++)
+                        for (int cc = info.Col; cc < info.Col + info.ColSpan; cc++) occupied.Add((rr, cc));
+                }
+                // pad short rows so the next row starts in the right column
+                for (int c = 0; c < numCols; c++)
+                    if (!occupied.Contains((r, c))) { add(new Cell().SetBorder(Border.NO_BORDER)); occupied.Add((r, c)); }
+            }
+        }
+        AddRows(header, c => table.AddHeaderCell(c));
+        AddRows(body, c => table.AddCell(c));
+        AddRows(footer, c => table.AddFooterCell(c));
+
+        ApplyBox(table, st, avail, table: true);
+        ApplyTextProps(table, st);
+        if (st.Get("page-break-inside") == "avoid") table.SetKeepTogether(true);
+        return table;
+    }
+
+    private Cell MakeCell(CellInfo info, ComputedStyle rowStyle, float avail)
+    {
+        var n = info.Node;
+        var st = Style(n);
+        var cell = new Cell(info.RowSpan, info.ColSpan);
+        float inner = InnerWidth(st, avail);
+        var blocks = Blocks(n, st, inner);
+        foreach (var b in blocks) cell.Add(b);
+        if (blocks.Count > 0)
+        {
+            if (blocks[0].GetOwnProperty(Property.MARGIN_TOP) is float) blocks[0].SetProperty(Property.MARGIN_TOP, 0f);
+            if (blocks[^1].GetOwnProperty(Property.MARGIN_BOTTOM) is float) blocks[^1].SetProperty(Property.MARGIN_BOTTOM, 0f);
+        }
+        cell.SetPaddings(st.Length("padding-top", avail) ?? 0.75f, st.Length("padding-right", avail) ?? 0.75f, st.Length("padding-bottom", avail) ?? 0.75f, st.Length("padding-left", avail) ?? 0.75f);
+        cell.SetBorderTop(BorderOf(st, "top") ?? Border.NO_BORDER);
+        cell.SetBorderRight(BorderOf(st, "right") ?? Border.NO_BORDER);
+        cell.SetBorderBottom(BorderOf(st, "bottom") ?? Border.NO_BORDER);
+        cell.SetBorderLeft(BorderOf(st, "left") ?? Border.NO_BORDER);
+        var bg = st.Color("background-color", out var ba) ?? (rowStyle.Specified.ContainsKey("background-color") ? rowStyle.Color("background-color", out ba) : null);
+        if (bg != null && ba > 0) cell.SetBackgroundColor(bg, ba);
+        var va = (st.Get("vertical-align") ?? rowStyle.Get("vertical-align") ?? "middle").ToLowerInvariant();
+        cell.SetVerticalAlignment(va switch { "top" or "text-top" => VerticalAlignment.TOP, "bottom" or "text-bottom" => VerticalAlignment.BOTTOM, _ => VerticalAlignment.MIDDLE });
+        if ((st.Length("height") ?? rowStyle.Length("height")) is float h) cell.SetMinHeight(h);
+        ApplyTextProps(cell, st);
+        return cell;
+    }
+
+    // ===================================================================== flex / grid (approximated with borderless tables)
+
+    private List<HtmlNode> FlowItems(HtmlNode n) =>
+        n.Children.Where(c => c.IsText ? !string.IsNullOrWhiteSpace(c.Text) : Style(c).Display != "none").ToList();
+
+    private Cell ItemCell(HtmlNode item, ComputedStyle parentSt, float avail)
+    {
+        var cell = new Cell().SetBorder(Border.NO_BORDER).SetPadding(0);
+        if (item.IsText)
+        {
+            var ctx = NewInline(parentSt);
+            AddText(ctx, item.Text, parentSt);
+            cell.Add(ctx.P);
+            return cell;
+        }
+        var st = Style(item);
+        var blocks = Block(item, st, avail) ?? new List<IBlockElement>();
+        foreach (var b in blocks) cell.Add(b);
+        return cell;
+    }
+
+    private List<IBlockElement> FlexRow(HtmlNode n, ComputedStyle st, float avail)
+    {
+        var items = FlowItems(n);
+        if (items.Count == 0) return new List<IBlockElement>();
+        float inner = InnerWidth(st, avail);
+        float gap = st.Length("column-gap", inner) ?? st.Length("gap", inner) ?? 0;
+        // widths: explicit width / flex-basis, otherwise share the rest (flex-grow aware)
+        var widths = new float?[items.Count];
+        var grow = new float[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].IsText) { grow[i] = 1; continue; }
+            var cs = Style(items[i]);
+            widths[i] = cs.Get("flex-basis") is { } fb && fb != "auto" ? cs.Length("flex-basis", inner) : cs.Get("width") is { } w && w != "auto" ? cs.Length("width", inner) : null;
+            var flex = cs.Get("flex") ?? "";
+            grow[i] = float.TryParse(cs.Get("flex-grow") ?? flex.Split(' ')[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var g) ? g : 0;
+        }
+        float fixedSum = widths.Where(w => w != null).Sum(w => w!.Value) + gap * (items.Count - 1);
+        int free = widths.Count(w => w == null);
+        float growSum = Enumerable.Range(0, items.Count).Where(i => widths[i] == null).Sum(i => grow[i]);
+        var cols = new List<UnitValue>();
+        for (int i = 0; i < items.Count; i++)
+        {
+            float w = widths[i] ?? Math.Max(10, (inner - fixedSum) * (growSum > 0 ? grow[i] / growSum : 1f / Math.Max(1, free)));
+            cols.Add(UnitValue.CreatePointValue(w));
+            if (gap > 0 && i < items.Count - 1) cols.Add(UnitValue.CreatePointValue(gap));
+        }
+        var table = new Table(cols.ToArray()).UseAllAvailableWidth();
+        var justify = st.Get("justify-content") ?? "flex-start";
+        var alignItems = st.Get("align-items") ?? "stretch";
+        for (int i = 0; i < items.Count; i++)
+        {
+            var cell = ItemCell(items[i], st, cols[gap > 0 ? i * 2 : i].GetValue());
+            cell.SetVerticalAlignment(alignItems switch { "center" => VerticalAlignment.MIDDLE, "flex-end" or "end" => VerticalAlignment.BOTTOM, _ => VerticalAlignment.TOP });
+            if (justify is "space-between" && i == items.Count - 1 && items.Count > 1) cell.SetTextAlignment(TextAlignment.RIGHT);
+            if (justify is "flex-end" or "end" or "right") cell.SetTextAlignment(TextAlignment.RIGHT);
+            if (justify is "center" or "space-around" or "space-evenly") cell.SetTextAlignment(TextAlignment.CENTER);
+            table.AddCell(cell);
+            if (gap > 0 && i < items.Count - 1) table.AddCell(new Cell().SetBorder(Border.NO_BORDER).SetPadding(0));
+        }
+        ApplyBox(table, st, avail, table: true);
+        return new List<IBlockElement> { table };
+    }
+
+    private List<IBlockElement> GridRows(HtmlNode n, ComputedStyle st, float avail, string template)
+    {
+        var items = FlowItems(n);
+        float inner = InnerWidth(st, avail);
+        // expand repeat(N, x)
+        template = Regex.Replace(template, @"repeat\(\s*(\d+)\s*,\s*([^)]+)\)", m => string.Join(" ", Enumerable.Repeat(m.Groups[2].Value.Trim(), int.Parse(m.Groups[1].Value))));
+        var tracks = CssValues.Tokens(template);
+        if (tracks.Count == 0 || items.Count == 0) return Blocks(n, st, avail);
+        float gap = st.Length("column-gap", inner) ?? st.Length("gap", inner) ?? 0;
+        float rowGap = st.Length("row-gap", inner) ?? st.Length("gap", inner) ?? 0;
+        float fixedSum = gap * (tracks.Count - 1);
+        float frSum = 0;
+        var w = new float?[tracks.Count];
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            var t = tracks[i];
+            if (t.EndsWith("fr")) frSum += float.Parse(t[..^2], System.Globalization.CultureInfo.InvariantCulture);
+            else if (t == "auto" || t.StartsWith("minmax")) frSum += 1;
+            else { w[i] = CssValues.Length(t, st.FontSize, st.RootFontSize, out var pct) ?? (pct != null ? pct.Value / 100f * inner : 0); fixedSum += w[i]!.Value; }
+        }
+        var cols = new List<UnitValue>();
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            float fr = tracks[i].EndsWith("fr") ? float.Parse(tracks[i][..^2], System.Globalization.CultureInfo.InvariantCulture) : 1;
+            cols.Add(UnitValue.CreatePointValue(w[i] ?? Math.Max(10, (inner - fixedSum) * fr / Math.Max(1, frSum))));
+            if (gap > 0 && i < tracks.Count - 1) cols.Add(UnitValue.CreatePointValue(gap));
+        }
+        var table = new Table(cols.ToArray()).UseAllAvailableWidth();
+        for (int i = 0; i < items.Count; i++)
+        {
+            int col = i % tracks.Count;
+            var cell = ItemCell(items[i], st, cols[gap > 0 ? col * 2 : col].GetValue());
+            if (rowGap > 0 && i >= tracks.Count) cell.SetPaddingTop(rowGap);
+            table.AddCell(cell);
+            if (gap > 0 && col < tracks.Count - 1) table.AddCell(new Cell().SetBorder(Border.NO_BORDER).SetPadding(0));
+        }
+        ApplyBox(table, st, avail, table: true);
+        return new List<IBlockElement> { table };
+    }
+
+    // ===================================================================== box model
+
+    private static bool HasBorder(ComputedStyle st) =>
+        new[] { "top", "right", "bottom", "left" }.Any(s => (st.Get($"border-{s}-style") ?? "none") is not ("none" or "hidden"));
+
+    private static float InnerWidth(ComputedStyle st, float avail)
+    {
+        float w = st.Length("width", avail) is float ww && st.Get("width") != "auto" ? ww : avail - (st.Length("margin-left", avail) ?? 0) - (st.Length("margin-right", avail) ?? 0);
+        w -= (st.Length("padding-left", avail) ?? 0) + (st.Length("padding-right", avail) ?? 0);
+        w -= (BorderOf(st, "left")?.GetWidth() ?? 0) + (BorderOf(st, "right")?.GetWidth() ?? 0);
+        return Math.Max(10, Math.Min(w, avail));
+    }
+
+    internal static Border? BorderOf(ComputedStyle st, string side)
+    {
+        var style = (st.Get($"border-{side}-style") ?? "none").ToLowerInvariant();
+        if (style is "none" or "hidden") return null;
+        float width = CssValues.Length(st.Get($"border-{side}-width") ?? "medium", st.FontSize, st.RootFontSize, out _) ?? 2.25f;
+        if (width <= 0) return null;
+        var color = st.Color($"border-{side}-color", out var alpha) ?? st.Color("color") ?? ColorConstants.BLACK;
+        if (style is "inset" or "groove" && (side is "top" or "left") || style is "outset" or "ridge" && (side is "bottom" or "right"))
+        {
+            var (r, g, b) = color.ToRgb();
+            color = new DeviceRgb(r * 0.6f, g * 0.6f, b * 0.6f);
+        }
+        return style switch
+        {
+            "dashed" => new DashedBorder(color, width, alpha),
+            "dotted" => width >= 2 ? new RoundDotsBorder(color, width, alpha) : new DottedBorder(color, width, alpha),
+            "double" => new DoubleBorder(color, width, alpha),
+            _ => new SolidBorder(color, width, alpha)
+        };
+    }
+
+    private void ApplyBox<T>(T el, ComputedStyle st, float avail, bool image = false, bool table = false, bool isBody = false) where T : ElementPropertyContainer<T>
+    {
+        float M(string side) => st.Get($"margin-{side}") == "auto" ? 0 : st.Length($"margin-{side}", avail) ?? 0;
+        float P(string side) => st.Length($"padding-{side}", avail) ?? 0;
+        el.SetMargins(M("top"), M("right"), M("bottom"), M("left"));
+        if (!image) el.SetPaddings(P("top"), P("right"), P("bottom"), P("left"));
+        foreach (var side in new[] { "top", "right", "bottom", "left" })
+        {
+            var b = BorderOf(st, side);
+            if (b == null) continue;
+            switch (side)
+            {
+                case "top": el.SetBorderTop(b); break;
+                case "right": el.SetBorderRight(b); break;
+                case "bottom": el.SetBorderBottom(b); break;
+                default: el.SetBorderLeft(b); break;
+            }
+        }
+        if (st.Color("background-color", out var alpha) is { } bg && alpha > 0) el.SetBackgroundColor(bg, alpha);
+        if (st.Length("border-radius", avail) is float radius && radius > 0) el.SetBorderRadius(radius);
+
+        bool autoLeft = st.Get("margin-left") == "auto", autoRight = st.Get("margin-right") == "auto";
+        if (!image && !table && st.Get("width") is { } wv && wv != "auto" && !isBody)
+        {
+            if (st.Percent("width") is float pct) el.SetWidth(UnitValue.CreatePercentValue(pct));
+            else if (st.Length("width") is float w)
+            {
+                if ((st.Get("box-sizing") ?? "content-box") != "border-box")
+                    w += P("left") + P("right") + (BorderOf(st, "left")?.GetWidth() ?? 0) + (BorderOf(st, "right")?.GetWidth() ?? 0);
+                el.SetWidth(Math.Min(w, avail));
+            }
+        }
+        else if (!image && !table && st.Length("max-width", avail) is float mw && mw < avail && !isBody)
+            el.SetWidth(st.Percent("max-width") is float mp ? UnitValue.CreatePercentValue(mp) : UnitValue.CreatePointValue(mw));
+        if (autoLeft && autoRight) el.SetHorizontalAlignment(HorizontalAlignment.CENTER);
+        else if (autoLeft) el.SetHorizontalAlignment(HorizontalAlignment.RIGHT);
+        else if (st.Get("float") == "right") el.SetHorizontalAlignment(HorizontalAlignment.RIGHT);
+
+        if (!image && !table)
+        {
+            float pad = P("top") + P("bottom");
+            if (st.Length("min-height") is float mh) el.SetMinHeight(mh + pad);
+            if (st.Get("height") is { } hv && hv != "auto" && st.Length("height") is float h) el.SetMinHeight(h + pad);
+        }
+        if (st.Get("page-break-inside") == "avoid") el.SetKeepTogether(true);
+        if (st.Get("page-break-after") == "avoid") el.SetKeepWithNext(true);
+        // ids become named destinations (targets for <a href="#id">)
+        var id = _currentId(st);
+        if (id != null) el.SetDestination(id);
+    }
+
+    private string? _currentId(ComputedStyle st) => _nodeOf.TryGetValue(st, out var n) && n.Id.Length > 0 ? n.Id : null;
+
+    /// <summary>CSS collapsing of vertical margins between adjacent siblings.</summary>
+    private static void CollapseSiblingMargins(List<IBlockElement> blocks)
+    {
+        for (int i = 1; i < blocks.Count; i++)
+        {
+            if (blocks[i] is AreaBreak || blocks[i - 1] is AreaBreak) continue;
+            if (blocks[i - 1].GetOwnProperty(Property.MARGIN_BOTTOM) is float prevB && blocks[i].GetOwnProperty(Property.MARGIN_TOP) is float curT
+                && prevB > 0 && curT > 0)
+                blocks[i].SetProperty(Property.MARGIN_TOP, Math.Max(0, Math.Max(prevB, curT) - prevB));
+        }
+    }
+
+    /// <summary>First/last child margins collapse through a parent without padding or border.</summary>
+    private static void CollapseIntoParent(IBlockElement parent, List<IBlockElement> kids, ComputedStyle st)
+    {
+        if (kids.Count == 0) return;
+        if ((st.Length("padding-top") ?? 0) == 0 && BorderOf(st, "top") == null && kids[0].GetOwnProperty(Property.MARGIN_TOP) is float ct && ct > 0)
+        {
+            float pt = parent.GetOwnProperty(Property.MARGIN_TOP) as float? ?? 0;
+            parent.SetProperty(Property.MARGIN_TOP, Math.Max(pt, ct));
+            kids[0].SetProperty(Property.MARGIN_TOP, 0f);
+        }
+        if ((st.Length("padding-bottom") ?? 0) == 0 && BorderOf(st, "bottom") == null && kids[^1].GetOwnProperty(Property.MARGIN_BOTTOM) is float cb && cb > 0)
+        {
+            float pb = parent.GetOwnProperty(Property.MARGIN_BOTTOM) as float? ?? 0;
+            parent.SetProperty(Property.MARGIN_BOTTOM, Math.Max(pb, cb));
+            kids[^1].SetProperty(Property.MARGIN_BOTTOM, 0f);
+        }
+    }
+}

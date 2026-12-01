@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Invoice INV-2026-0042</title>
+<style>
+  :root { --brand: #0b5394; --muted: #6b7280; --line: #e5e7eb }
+  @page { size: A4; margin: 18mm 16mm; @bottom-center { content: "Invoice INV-2026-0042 · page " counter(page) " / " counter(pages); font-size: 8pt; color: #9ca3af } }
+  body { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 10pt; color: #111827; margin: 0 }
+  .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid var(--brand); padding-bottom: 10px }
+  .brand { font-size: 20pt; font-weight: 700; color: var(--brand) }
+  .meta { text-align: right; color: var(--muted); font-size: 9pt }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0 }
+  .card { background: rgba(11, 83, 148, 0.06); border-radius: 6px; padding: 10px 12px }
+  .card h3 { margin: 0 0 4px; font-size: 9pt; text-transform: uppercase; letter-spacing: 1px; color: var(--muted) }
+  table.items { width: 100%; border-collapse: collapse }
+  table.items th { text-align: left; border-bottom: 2px solid var(--brand); padding: 6px 4px; font-size: 9pt; color: var(--brand) }
+  table.items td { border-bottom: 1px solid var(--line); padding: 6px 4px }
+  table.items .r { text-align: right }
+  .totals { width: 40%; margin-left: auto; margin-top: 10px; border-collapse: collapse }
+  .totals td { padding: 3px 4px } .totals tr.grand td { border-top: 2px solid #111827; font-weight: bold; font-size: 12pt }
+  .footer { margin-top: 28px; color: var(--muted); font-size: 8.5pt }
+</style></head>
+<body>
+  <div class="header">
+    <div><div class="brand">ACME Insurance</div><div style="color: var(--muted)">#12 Street 200, Phnom Penh</div></div>
+    <div class="meta">INVOICE <b style="color:#111827">INV-2026-0042</b><br>Date: 01 Dec 2026<br>Due: 31 Dec 2026</div>
+  </div>
+  <div class="grid">
+    <div class="card"><h3>Bill to</h3><b>Sok Dara</b><br>Policy ABC-2026-000123<br>dara@example.com</div>
+    <div class="card"><h3>Payment</h3>Bank transfer · ABA Bank<br>Account 000 123 456<br>Reference INV-2026-0042</div>
+  </div>
+  <table class="items">
+    <thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr></thead>
+    <tbody>
+      <tr><td>Life insurance premium (annual)</td><td class="r">1</td><td class="r">$2,400.00</td><td class="r">$2,400.00</td></tr>
+      <tr><td>Critical illness rider</td><td class="r">1</td><td class="r">$360.00</td><td class="r">$360.00</td></tr>
+      <tr><td>Policy fee</td><td class="r">1</td><td class="r">$25.00</td><td class="r">$25.00</td></tr>
+    </tbody>
+  </table>
+  <table class="totals">
+    <tr><td>Subtotal</td><td class="r" style="text-align:right">$2,785.00</td></tr>
+    <tr><td>VAT (0%)</td><td style="text-align:right">$0.00</td></tr>
+    <tr class="grand"><td>Total due</td><td style="text-align:right">$2,785.00</td></tr>
+  </table>
+  <div class="footer">Thank you for your business. Payments are due within 30 days.</div>
+</body></html>

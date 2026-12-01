@@ -1,0 +1,221 @@
+# MiniPdf
+
+A dependency-free PDF library for **.NET 8** whose API is modelled on **iText 7**. It uses only the .NET base class library (`System.IO.Compression` for Flate and `System.Security.Cryptography` for MD5/SHA/AES), so it needs **no NuGet packages at all**. The code is released under the MIT license.
+
+```csharp
+using MiniPdf.Kernel.Pdf;
+using MiniPdf.Layout;
+using MiniPdf.Layout.Element;
+
+using var pdf = new PdfDocument(new PdfWriter("hello.pdf"));
+using var document = new Document(pdf);
+document.Add(new Paragraph("Hello World!"));
+```
+
+If you know iText 7, most of the code reads the same: change the `iText.` namespace prefix to `MiniPdf.` (for example `iText.Layout.Element` becomes `MiniPdf.Layout.Element`).
+
+## Solution layout
+
+```
+MiniPdf.sln
+├─ src/MiniPdf/                 the library (no package references)
+│  ├─ Kernel/Pdf                PdfDocument, PdfWriter, PdfReader, PdfPage, objects, filters, navigation
+│  ├─ Kernel/Canvas             PdfCanvas, PdfFormXObject, PdfImageXObject, PdfExtGState, PdfShading
+│  ├─ Kernel/Font               standard 14 fonts, TrueType/OpenType embedding + subsetting
+│  ├─ Kernel/Font/Shaping       OpenType layout engine (GSUB/GPOS/GDEF) + Khmer shaper
+│  ├─ Kernel/Crypto             RC4-128, AES-128, AES-256 standard security handler
+│  ├─ Kernel/Parser             text extraction
+│  ├─ Kernel/Utils              PdfMerger
+│  ├─ IO/Image                  JPEG, PNG (all colour types, alpha, interlaced), BMP
+│  ├─ Layout                    Document, Canvas, Paragraph, Text, Table, List, Image, Div ...
+│  ├─ Html                      HTML + CSS → PDF (parser, CSS cascade, FontProvider, HtmlConverter)
+│  ├─ Forms                     AcroForm creation, filling and flattening
+│  └─ Barcodes                  QR code, Code 128, EAN-13
+├─ samples/MiniPdf.Demo/        15 runnable samples (one PDF each); assets/html has the HTML inputs,
+│                               assets/fonts has Battambang (SIL OFL)
+└─ tests/MiniPdf.Tests/         self-checking tests (plain console app, no test framework)
+```
+
+## Build and run
+
+```bash
+dotnet build
+dotnet run --project samples/MiniPdf.Demo -- ./output          # writes 01_HelloWorld.pdf ... 15_HtmlInvoice.pdf
+dotnet run --project tests/MiniPdf.Tests                       # round-trip tests
+dotnet run --project tests/MiniPdf.Tests -- C:\some\pdfs [pwd] # also reads/extracts/copies every PDF in a folder
+```
+
+`nuget.config` clears all package sources, which proves the build needs nothing from NuGet. Delete that file if you later want to add packages.
+
+## Feature matrix (compared with iText 7)
+
+✅ implemented · ⚠️ partial or simplified · ❌ not implemented
+
+| Area | Feature | Status |
+|---|---|---|
+| **Kernel** | Create PDF 1.4–2.0, Flate compression, document info | ✅ |
+| | Full compression (object streams + cross-reference streams) | ✅ `SetFullCompressionMode(true)` |
+| | Read existing PDFs: xref tables/streams, object streams, incremental updates | ✅ |
+| | Repair damaged files (rebuilds the xref by scanning) | ✅ |
+| | Stamping mode `new PdfDocument(reader, writer)` | ✅ (rewrites the whole file; no incremental append) |
+| | Copy pages between documents, `PdfMerger` (keeps bookmarks) | ✅ |
+| | Page add/insert/remove/move/rotate, page sizes, crop box | ✅ |
+| | Page events (`START_PAGE`, `END_PAGE`, `END_DOCUMENT`) | ✅ `END_PAGE` fires at close, so "Page X of Y" works directly |
+| **Canvas** | Paths, rectangles, rounded rectangles, circles, ellipses, arcs, wedges, Bézier curves | ✅ |
+| | Line width/cap/join/dash, clipping, transforms, save/restore state | ✅ |
+| | RGB / CMYK / Gray colours, transparency, blend modes | ✅ |
+| | Linear and radial gradients | ✅ |
+| | Text operators (Tc, Tw, Tz, TL, Ts, Tr, TJ) | ✅ |
+| | Form XObjects (templates), image XObjects | ✅ |
+| | Tiling patterns, separation/ICC colour spaces | ❌ |
+| **Fonts** | Standard 14 fonts with AFM metrics (WinAnsi) | ✅ (Times-Italic metrics included; ZapfDingbats approximate) |
+| | TrueType / OpenType (CFF) embedding, Identity-H, ToUnicode | ✅ |
+| | Glyph subsetting | ✅ for TrueType outlines; CFF fonts are embedded whole |
+| | **Khmer shaping** (coeng subscripts, Coeng+Ro, pre-base and split vowels, robat, mark positioning) | ✅ pure C# OpenType engine, output identical to HarfBuzz (see below) |
+| | Other complex scripts (Thai, Lao, Myanmar, Arabic, Indic), Latin kerning/ligatures | ❌ the engine is generic; only the Khmer shaper is written |
+| | Font fallback (`SetFontFallback(...)`, per character) | ✅ |
+| **Images** | JPEG (passthrough), PNG (palette, gray, RGB, alpha, 16-bit, interlaced), BMP | ✅ |
+| | GIF, TIFF, JPEG 2000, JBIG2 | ❌ |
+| **Layout** | `Document` with margins and automatic page breaks | ✅ |
+| | `Paragraph` / `Text` / `Link` / `Tab`: fonts, size, colour, bold, italic, underline, strike-through, background, rise, character/word spacing, horizontal scaling, render mode | ✅ (bold/italic switch faces for standard fonts and are simulated for others) |
+| | Alignment left/center/right/justified, first-line indent, fixed/multiplied leading | ✅ |
+| | Margins, paddings, borders (solid, dashed, dotted, double, round dots), border radius, backgrounds | ✅ |
+| | `Div`, `LineSeparator`, `AreaBreak`, keep-together, keep-with-next | ✅ |
+| | `List`: bullets, custom symbols, decimal/roman/letters/greek, nesting | ✅ |
+| | `Table`: point/percent/auto column widths, colspan, rowspan, header and footer repeated on every page, nested tables, vertical alignment | ✅ |
+| | Table rows split across pages | ⚠️ rows (and rowspan groups) move to the next page whole; a single row taller than a page is not split |
+| | `Image` element: scaling, auto-scale, alignment, rotation, opacity, inline images, fixed position | ✅ (oversized images are shrunk to the available width) |
+| | `SetFixedPosition`, `ShowTextAligned` (with rotation), layout `Canvas` | ✅ |
+| | Named destinations, internal links, bookmarks (outline tree) | ✅ |
+| | Khmer line breaking | ✅ between syllables (default) or only at spaces / U+200B; no dictionary-based word breaking |
+| | Hyphenation, floats, flex/grid, columns, `Style` inheritance | ❌ / ❌ / ❌ / ❌ / ✅ `Style` |
+| | Right-to-left / bidi text | ❌ |
+| **Annotations** | Link, text (sticky note), free text, square/circle, highlight/underline/strike-out | ✅ |
+| | File attachments, ink, stamps, multimedia | ❌ |
+| **Forms** | Text (single, multiline, password, comb), check box, radio group, combo box, list box, push button | ✅ with generated appearances |
+| | Fill existing forms, read values, remove fields, flatten | ✅ |
+| | XFA forms, JavaScript formatting/calculation | ❌ |
+| **Security** | Password encryption RC4-128, AES-128, AES-256 with permissions | ✅ |
+| | Decrypt with user or owner password | ✅ |
+| | Digital signatures (PAdES), certificate encryption | ❌ |
+| **Extraction** | Text extraction (location-sorted and simple strategies, ToUnicode, encodings, Type3, `/ActualText`) | ✅ |
+| | Image extraction, structure (tag) extraction | ❌ |
+| **Barcodes** | QR code (versions 1–40, ECC L/M/Q/H, numeric/alphanumeric/UTF-8) | ✅ |
+| | Code 128 (auto B/C), EAN-13 | ✅ |
+| | PDF417, DataMatrix, Code 39, UPC-A/E | ❌ |
+| **Standards** | Tagged PDF / PDF/UA, PDF/A, XMP metadata | ❌ |
+| **Forms** | Khmer text inside form fields | ❌ field appearances use Helvetica |
+| **HTML** | HTML + CSS → PDF (`HtmlConverter`, like pdfHTML) | ✅ document subset, see below |
+| **Add-ons** | SVG, redaction (pdfSweep), OCR | ❌ |
+
+## HTML to PDF
+
+```csharp
+using MiniPdf.Html;
+
+// one line
+HtmlConverter.ConvertToPdf(new FileInfo("statement.html"), new FileInfo("statement.pdf"));
+
+// with fonts, a base folder for images/CSS, and password protection
+var props = new ConverterProperties()
+    .SetBaseUri(@"C:\templates")                                    // resolves <img src>, <link href>, @font-face url()
+    .SetFontProvider(new DefaultFontProvider()                       // standard PDF fonts + your files
+        .AddFont(@"C:\Fonts\Battambang-Regular.ttf")
+        .AddFont(@"C:\Fonts\Battambang-Bold.ttf"));
+var writer = new PdfWriter("statement.pdf", new WriterProperties()
+    .SetStandardEncryption("1234", "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_256));
+HtmlConverter.ConvertToPdf(htmlString, writer, props);
+
+// or keep the Document open to add more content, or get layout elements only
+Document doc = HtmlConverter.ConvertToDocument(htmlString, pdfDocument, props);
+IList<IBlockElement> elements = HtmlConverter.ConvertToElements(htmlString, props);
+```
+
+The output is a normal MiniPdf document, so merging (`PdfMerger`), stamping, encryption and text extraction all work with it. Fonts load from `@font-face { src: url(...) }` or from the `FontProvider`. Every registered font is also used as an automatic fallback, so Khmer text renders even when the CSS says `font-family: Arial`.
+
+**Supported HTML**
+* Text and inline elements:
+  * `p`, `div`, `span`, `h1`–`h6`
+  * `b/strong`, `i/em`, `u/ins`, `s/del`, `mark`, `small/big`, `sub/sup`, `code/kbd/pre`
+  * `a` (URL, `mailto:`, `#anchor` links to `id`s), `br`, `wbr`, `blockquote`, `hr`
+* Lists: `ul/ol/li` (nested, `start`, `type`), `dl/dt/dd`
+* Tables: `table/thead/tbody/tfoot/tr/th/td`, `caption`, `col`, `colspan`/`rowspan`. Header and footer rows repeat on every page.
+* Images: `img` from a file, a `data:` URI or http(s); PNG, JPEG and BMP.
+* Sectioning elements: `section`, `article`, `header`, `footer`, `main`, `nav`, `aside`, `figure`, `figcaption`, `address`
+* Head and document info: `<style>`, `<link rel=stylesheet>`, `@import`, `<title>`, `<meta>`
+* Form controls: `input/select/textarea/button` are drawn as static content, not interactive fields.
+* Legacy attributes: `align`, `valign`, `bgcolor`, `width`, `height`, `border`, `cellpadding`, `<font>`
+
+**Supported CSS**
+* Selectors:
+  * type, `.class`, `#id`, `*`, attribute selectors (`[a]`, `=`, `^=`, `$=`, `*=`, `~=`, `|=`)
+  * descendant, `>`, `+` and `~` combinators
+  * `:first-child`, `:last-child`, `:nth-child(odd/even/an+b)`, `:not()`
+  * correct specificity and `!important`
+* Box model: `margin`/`padding`/`border` (all forms, solid/dashed/dotted/double/inset/outset), `border-radius`, `background(-color)` with `rgba()` transparency, `width`/`max-width`/`height`/`min-height`, `box-sizing`, `margin: 0 auto` centring. Vertical margins collapse.
+* Text: `color`, `font` / `font-family` stacks, `font-size` (px, pt, em, rem, %, keywords), `font-weight`, `font-style`, `line-height`, `text-align` (incl. `justify`), `text-indent`, `text-decoration`, `text-transform`, `letter-spacing`, `word-spacing`, `white-space`, `vertical-align`
+* Lists and tables: `list-style(-type)`, `border-collapse`
+* Display: `display: none/block/inline/table…`, `visibility`, `opacity`
+* Pagination: `page-break-*` / `break-*`
+* Custom properties: `var(--x, fallback)`
+* Paged media: `@page { size; margin }`, margin boxes (`@top-left/center/right`, `@bottom-…`) with `content: "Page " counter(page) " of " counter(pages)`, `counter(page, khmer)` for Khmer numerals, and `@page :first`
+* Other at-rules: `@media print`/`all`, `@font-face`
+* Flex and grid: `display: flex` (row) and `display: grid` with `grid-template-columns` (fr, px, %, `repeat()`) are approximated as borderless table rows. That matches how most invoice and letter headers look.
+
+**Not supported:** JavaScript, `position: absolute/fixed`, real floats (`float: right` only right-aligns the block), multi-line flex wrapping, `::before/::after` generated content, `calc()`, SVG, background images, CSS transforms and animations. These are the same kinds of gaps pdfHTML has: neither engine is a browser.
+
+**Verification:** the showcase, invoice and Khmer statement samples were compared page by page with Chrome's print-to-PDF of the same HTML. Layout, fonts, colours, tables and page breaks are visually equivalent; small differences remain in exact line heights and spacing.
+
+## Khmer
+
+```csharp
+var khmer = PdfFontFactory.CreateFont(@"C:\Fonts\Battambang-Regular.ttf"); // any Khmer .ttf/.otf file
+var helv  = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+
+using var pdf = new PdfDocument(new PdfWriter("khmer.pdf"));
+using var doc = new Document(pdf);
+doc.SetFont(khmer).SetFontFallback(helv);      // Helvetica supplies symbols the Khmer font lacks (– × ÷ ‰ •)
+doc.Add(new Paragraph("ព្រះរាជាណាចក្រកម្ពុជា ជាតិ សាសនា ព្រះមហាក្សត្រ"));
+doc.Add(new Paragraph("Policy No. / លេខបណ្ណសន្យា: AIA-2026-000123").SetFont(helv).SetFontFallback(khmer));
+```
+
+Shaping happens automatically for any embedded TrueType/OpenType font whenever the text contains Khmer, both in the layout engine and in `PdfCanvas.ShowText`. There is nothing to switch on.
+
+How it works (`src/MiniPdf/Kernel/Font/Shaping`):
+
+* `OpenTypeTables.cs` parses GSUB, GPOS and GDEF:
+  * GSUB: single, multiple, alternate, ligature, context and chaining-context lookups, plus extensions.
+  * GPOS: single and pair adjustment, mark-to-base, mark-to-ligature, mark-to-mark, and context positioning.
+* `LayoutEngine.cs` applies lookups the way HarfBuzz does:
+  * lookup flags and mark-filtering sets
+  * ZWJ/ZWNJ skipping rules
+  * nested context lookups
+  * mark attachment chains
+* `KhmerShaper.cs` is a port of HarfBuzz's Khmer shaper:
+  * split-vowel decomposition
+  * syllable grammar and dotted-circle insertion for broken clusters
+  * Coeng+Ro and pre-base vowel reordering
+  * the `pref/blwf/abvf/pstf/cfar` and `pres/abvs/blws/psts/clig` feature stages
+  * `abvm/blwm/mark/mkmk/dist/kern` positioning
+* In the PDF, shaped text is written as a positioned `TJ` and wrapped in `/ActualText`. Copy/paste and text extraction therefore return the original logical Khmer text, and the ToUnicode map is still filled for viewers that ignore `/ActualText`.
+
+**Verification.** The shaper was compared glyph by glyph (glyph id, advance and mark offsets) with HarfBuzz 11 on 8 Khmer font families: Battambang, Hanuman, Kantumruy Pro, Khmer, Moul, Noto Sans Khmer, Noto Serif Khmer and Siemreap. The test set was a corpus of real phrases plus 5,500 random valid and invalid syllable strings per font, about 44,000 strings in total, with **0 differences in Khmer shaping**. One corpus line differed in Kantumruy, but only in the kerning of the Latin letters "(COI)" inside a Khmer sentence: HarfBuzz kerns them as part of the Khmer run, while MiniPdf leaves Latin unkerned. One method note: HarfBuzz prefers an Apple `morx` table when a font has one (Khmer.ttf and Siemreap.ttf do), so those two were compared on their OpenType tables. `tests/MiniPdf.Tests` keeps a set of HarfBuzz reference results as regression tests.
+
+**Line breaking.** Khmer is usually written without spaces between words, so by default lines may break between syllables (never inside one). If your text marks word boundaries with ZERO WIDTH SPACE (U+200B), set `TextBreaking.KhmerLineBreaking = KhmerLineBreakMode.SpacesOnly` to break only there and at spaces.
+
+## Verification
+
+The library was tested on Linux with .NET 8:
+
+* Every sample PDF passes `qpdf --check` with no warnings and renders correctly with Poppler.
+* All QR, Code 128 and EAN-13 barcodes decode back to their input with zxing-cpp.
+* The reader opens files produced by LibreOffice, pdfLaTeX, Matplotlib and ReportLab. It also opens qpdf-rewritten files: linearized, object streams, QDF, RC4-40, AES-128 and AES-256 encrypted, and a file with a corrupted xref.
+* Encrypted output opens in qpdf with both the user and the owner password.
+
+## Differences from iText worth knowing
+
+* `END_PAGE` handlers run when the document is closed, not when each page is finished. Because of this, the total page count is always available in the handler. Use `START_PAGE` for content that should appear under the page content.
+* On standard fonts, `SetBold()` and `SetItalic()` switch to the real bold or italic face (for example Helvetica-Bold). On embedded fonts they are simulated, as in iText.
+* Images wider than the available area are scaled down automatically.
+* Khmer is shaped by MiniPdf's own engine (no HarfBuzz, no native code). Other complex scripts (Thai, Arabic, Indic...) would each need their own shaper module on top of the same OpenType engine.
+* Latin text is not kerned. iText doesn't kern by default either.
