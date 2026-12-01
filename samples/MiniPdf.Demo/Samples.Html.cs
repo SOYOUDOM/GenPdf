@@ -21,9 +21,13 @@ public static partial class Samples
     /// <summary>Khmer HTML statement with @font-face fonts, encrypted, then merged with the showcase.</summary>
     public static void HtmlKhmerStatement(string dest)
     {
-        var htmlPath = Asset("html/policy_statement_km.html");
+        var htmlPath = Asset("html/Oudom Soeksa.html");
         var props = new ConverterProperties()
-            .SetBaseUri(Path.GetDirectoryName(htmlPath)!);   // resolves url("../fonts/...") and images
+            .SetBaseUri(Path.GetDirectoryName(htmlPath)!)
+                .SetFontProvider(new DefaultFontProvider()
+        .AddFont(@"C:\Users\MSI\Documents\GenPdf\samples\MiniPdf.Demo\assets\fonts\Hanuman-Regular.ttf")      // your real paths
+        .AddFont(@"C:\Users\MSI\Documents\GenPdf\samples\MiniPdf.Demo\assets\fonts\Hanuman-Bold.ttf")
+        .AddFont(@"C:\Users\MSI\Documents\GenPdf\samples\MiniPdf.Demo\assets\fonts\AIAEverest-Regular.ttf")); ;   // resolves url("../fonts/...") and images
         // Fonts can also be registered in code instead of @font-face:
         //   props.SetFontProvider(new DefaultFontProvider().AddFont(@"C:\Fonts\KhmerOS.ttf"));
 
