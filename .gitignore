@@ -5,3 +5,4 @@ html-compare/
 tools/shaping/fuzz.txt
 *.user
 .vs/
+/samples/MiniPdf.Demo/assets/html/policy_statement_km.html
