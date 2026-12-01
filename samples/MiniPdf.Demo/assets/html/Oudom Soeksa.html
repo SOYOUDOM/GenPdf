@@ -1,11 +1,821 @@
 ﻿<!DOCTYPE html>
-
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<html>
 <head>
     <meta charset="utf-8" />
     <title></title>
+    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+    <style>
+body {
+font-family: "AIA Everest", "Hanuman";
+min-height: 100%;
+text-align: justify;
+margin: 0px 20px 0px 20px;
+font-size: 12px;
+text-justify: inter-word;
+}
+.table-none-border {
+width: 100%;
+}
+.table-none-border td {
+border: none;
+border-collapse: collapse;
+padding: 0px;
+}
+.bold {
+font-weight: bold;
+}
+.p-data-col-name th {
+border: 0px!important;
+width: 18%;
+vertical-align: top;
+padding: 4px 0px 4px 0px;
+text-align: left;
+font-weight: 500;
+}
+.p-data-col-value td {
+border: 0px!important;
+width: 30%;
+text-align: left;
+vertical-align: top;
+padding: 4px;
+font-weight: bolder;
+}
+.logo {
+width: 80px;
+height: 85px;
+}
+.company-name {
+font-family: "Khmer OS Muol Light";
+font-weight: bolder;
+}
+.address-header{
+padding: 30px 10px 0px 0!important;
+font-size: 12px;
+width: 300px;
+word-wrap: break-word;
+}
+.m-top-50 {
+margin-top: 50px;
+}
+.m-top-40 {
+margin-top: 40px;
+}
+.m-top-30 {
+margin-top: 30px;
+}
+.m-top-20 {
+margin-top: 20px;
+}
+.m-top-10 {
+margin-top: 10px;
+}
+.kh-font{
+font-family: hanuman;
+font-size: 14px;
+}
+/* PAGE */
+page {
+display: block;
+margin: 0 auto;
+padding: 0px 40px;
+padding: 0px 40px;
+}
+page[size="A4"] {
+width: 21cm;
+height: auto;
+}
+page[size="A4"][layout="portrait"] {
+width: 29.7cm;
+height: 21cm;
+}
+@media print {
+body, page {
+margin: 0;
+box-shadow: 0;
+background-image: url(/images/bg-imr.png);
+}
+}
+.no-background-perlife {
+background: #fff;
+border-left: 1px solid #fff !important;
+border-top: 1px solid #fff !important;
+}
+.color-perlife-blue {
+font-weight:bold;
+color: #3f3fe6c4 !important;
+}
+.bg-header-perlife {
+background-color: #bcbcbc;
+}
+.text-uppercase{
+text-transform: uppercase;
+}
+table td, table td * {
+vertical-align: top;
+text-align: left;
+}
+table .table-b{
+width: 100%;
+}
+.table-b {
+width: 100%;
+}
+.table-b, td, th {
+border: 1px solid gray;
+border-collapse: collapse;
+padding: 3px 0px 3px 10px;
+}
+.table_component th {
+border: 1px #dededf;
+width: 28%;
+text-align: left;
+padding: 1px;
+}
+.table_component td {
+border: 1px #dededf;
+width: 50%;
+text-align: left;
+padding: 1px;
+}
+/* Table Component End */
+.text-center{
+text-align: center;
+}
+.bg-color {
+background-color: #c90707;
+color: white;
+}
+div.a {
+text-align: center;
+}
+div.d{
+text-align: right;
+}
+.kh-p-add-name {
+border: 0px !important;
+width: 100%;
+}
+.m-top-70 {
+margin-top: 70px;
+}
+.kh-p-add-name th {
+right: 0px;
+border: 0px !important;
+width: 37%;
+vertical-align: top;
+}
+.kh-p-add-name th .add {
+text-align: left;
+vertical-align: top;
+position: absolute;
+}
+.companyName {
+font-size: 12px;
+font-weight: 900;
+}
+.companyAddress {
+font-size: 11px;
+}
+.address {
+position: relative;
+font-size: 10px;
+width: 220px;
+word-wrap: break-word;
+font-weight: 300;
+}
+.text-left{
+text-align: left !important;
+}
+.p-data-col-name th {
+border: 0px !important;
+width: 18%;
+vertical-align: top;
+padding: 8px 0px 0px 2px;
+text-align: left;
+font-size: 10px;
+font-weight: 300;
+}
+.addressKH {
+line-height: 15px;
+font-size: 10px;
+word-wrap: break-word;
+}
+.companyNameKH {
+font-family: "Khmer OS Muol Light";
+font-size: 11px;
+font-weight: bolder;
+}
+.kh-p-add-value td {
+width: 50%;
+border: 0px !important;
+}
+.text-right{
+text-align:right;
+}
+.width-200 {
+width: 200px;
+}
+.text-underline {
+text-decoration: underline;
+}
+.font-size-22 {
+font-size: 22px;
+}
+p {
+padding: 10px 0px 10px 0px;
+position: relative;
+}
+@page {
+background-position: 0px 0px;
+background-repeat: no-repeat;
+background-size: cover;
+background-image: url('{{Background}}');
+}
+th, td {
+text-align: left;
+vertical-align: middle;
+font-weight: normal;
+}
+.components thead tr {
+margin-bottom:10px;
+}
+.components thead tr th,
+.components thead tr td {
+border: none;
+vertical-align: middle;
+text-align: left;
+padding:0;
+}
+body{
+font-size:11px;
+}
+.table-b tr th,
+.table-b tr td {
+text-align: center;
+vertical-align: middle;
+border: 1px solid black;
+padding: 2px;
+}
+.table-b tr th {
+text-align: left;
+padding: 2px;
+}
+.sign {
+width: 250px;
+margin: -20px;
+}
+.bg-gray{
+background-color: #d9d9d9;
+}
+.pl-10{
+padding-left: 10px !important;
+}
+.font-size-10{
+font-size: 10px;
+}
+.color-green{
+color:rgb(0, 173, 0);
+}
+.key-terms li {
+padding-left: 10px;
+}
+    </style>
+    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
 </head>
 <body>
+    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+    <page size="A4">
+        {{header}}
+        <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+        <div class="title-text">
+            <div class="title-text">
+                <h1 class="text-center title-text">CERTIFICATE OF INSURANCE</h1>
+                <h2 class="text-center">Policy Data</h2>
+            </div>
+            <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+            <!-- Policy Data -->
+            <table class="table-none-border components" role="presentation" aria-label="Policy Data">
+                <thead>
+                    <!-- Row 1 -->
+                    <tr>
+                        <th style="width: 15%;"><span>Insured</span></th>
+                        <td style="width: 35%;"><span class="bold">{{InsuredFullName}}</span></td>
+                        <th style="width: 15%;"><span>Policy Owner</span></th>
+                        <td style="width: 35%;"><span class="bold">{{PolicyOwnerFullName}}</span></td>
+                    </tr>
+                    <!-- Row 2 -->
+                    <tr>
+                        <th><span>Age</span></th>
+                        <td><span class="bold">{{InsuredAge}}</span></td>
+                        <th><span>Additional Insured</span></th>
+                        <td><span class="bold">{{AdditionalInsuredName}}</span></td>
+                    </tr>
+                    <!-- Row 3 -->
+                    <tr>
+                        <th><span>Gender</span></th>
+                        <td><span class="bold">{{InsuredGender}}</span></td>
+                        <th><span>Policy Number</span></th>
+                        <td><span class="bold">{{PolicyNumber}}</span></td>
+                    </tr>
 
+                    <!-- Row 4 -->
+                    <tr>
+                        <th><span>Address</span></th>
+                        <td>
+                            <span class="bold">{{New_Despatch_Addr01_X30}},{{New_Despatch_Addr02_X30}},{{New_Despatch_Addr03_X30}},{{New_Despatch_Addr04_X30}},{{New_Despatch_Addr05_X30}}</span>
+                        </td>
+                        <th></th>
+                        <td></td>
+                    </tr>
+
+                    <!-- Row 5 -->
+                    <tr>
+                        <th><span>Product Name</span></th>
+                        <td><span class="bold">AIA សម្រាប់ឧត្តមសិក្សា</span></td>
+                        <th><span>Geographic Area</span></th>
+                        <td><span class="bold">Worldwide</span></td>
+                    </tr>
+                    <!-- Row 6 -->
+                    <tr>
+                        <th><span>Policy Effective Date</span></th>
+                        <td><span class="bold">{{PolicyEffectiveDate}}</span></td>
+                        <th><span>Policy Issue Date</span></th>
+                        <td><span class="bold">{{PolicyIssueDate}}</span></td>
+                    </tr>
+                    <!-- Row 7 -->
+                    <tr>
+                        <th><span>Premium Payment Term</span></th>
+                        <td><span class="bold">{{PremiumPaymentTerm}} years</span></td>
+                        <th><span>Coverage Term</span></th>
+                        <td><span class="bold">{{CoverageTerm}} years</span></td>
+                    </tr>
+                </thead>
+            </table>
+        </div>
+        <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+        <div class="content-body font-size-10">
+            <div class=" title-text">
+                <h2 class="bold" style="text-align: center;"><b>Schedule of Benefits and Premium</b></h2>
+            </div>
+            <div class="benifit-table">
+                <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                <table class="table-b" style="gap: 0; width: 100%;">
+                    <tr class="bg-color text-center bold" style="padding: 0;">
+                        <td class="bold text-center" style="padding: 0; width:45%;">Type of Coverage</td>
+                        <td class="bold text-center" style="padding: 0; width:6%;">Form Number</td>
+                        <td class="bold text-center" style="padding: 0; width:12%;">Insured Name</td>
+                        <td class="bold text-center" style="padding: 0; width:12%;">Maturity Date/<br />Expiry Date</td>
+                        <td class="bold text-center" style="padding: 0; width:10%;">Benefit Amount<br />(US$)</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <tr class="bg-gray">
+                        <th class="text-underline bold">BASIC PRODUCT:</th>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Guaranteed Education Benefit -->
+                    <tr>
+                        <th class="bold" ​​>Guaranteed Education Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">EDU2</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{GuaranteedEduBenefitAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout at Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout at Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{BenefitPayoutAtMaturityDate}}</td>
+                        <td>{{BenefitPayoutAtMaturityDateAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 1(One) Year after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 1(One) Year after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutTwoYearAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 2 (Two) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 2 (Two) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutTwoYearAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 3 (Three) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 3 (Three) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutThreeYearAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Celebration Bonus -->
+                    <tr>
+                        <th class="bold" ​​>Celebration Bonus</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{CelebrationBonusAmount}}</td>
+                    </tr>
+                    <!-- Reward Payout at Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Reward Payout at Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{RewardPayoutAtMaturityDate}}</td>
+                        <td>{{RewardPayoutAtMaturityDateAmount}}</td>
+                    </tr>
+                    <!-- Reward Payout 1(One) Year after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Reward Payout 1(One) Year after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{RewardPayoutOneYearAmount}}</td>
+                    </tr>
+                    <!-- Reward Payout 2(Two) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Reward Payout 2(Two) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{RewardPayoutTwoYearAmount}}</td>
+                    </tr>
+                    <!-- Reward Payout 3(Three) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Reward Payout 3(Three) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{RewardPayoutThreeYearAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Death Benefit -->
+                    <tr>
+                        <th class="bold" ​​>Death Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{DeathBenefitExpDate}}</td>
+                        <td>{{DeathBenefitAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Total and Permanent Disability Benefit -->
+                    <tr>
+                        <th class="bold" ​​>Total and Permanent Disability Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{DisabilityBenefitExpDate}}</td>
+                        <td>{{DisabilityBenefitAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Family Allowance Benefit -->
+                    <tr>
+                        <th class="bold" ​​>Family Allowance Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">Up to {{FamilyAllowanceExpDate}}</td>
+                        <td>{{FamilyAllowanceAmount}}</td>
+                    </tr>
+                    <tr>
+                        <th class="bold" ​​>Yearly Allowance</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{YearlyAllowanceAmount}} per year</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Additional Education Benefit -->
+                    <tr>
+                        <th class="bold" ​​>Additional Education Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{GuaranteedEduBenefitAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout at Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout at Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{BenefitPayoutAtMaturityDate}}</td>
+                        <td>{{BenefitPayoutAtMaturityDateAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 1(One) Year after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 1(One) Year after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutTwoYearAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 2 (Two) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 2 (Two) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutTwoYearAmount}}</td>
+                    </tr>
+                    <!-- Benefit Payout 3 (Three) Years after Maturity Date -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Benefit Payout 3 (Three) Years after Maturity Date</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{BenefitPayoutThreeYearAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <tr class="bg-gray">
+                        <th class="text-underline bold">RIDER(S) ATTACHED:</th>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Additional Accidental Death, Disability and Burns Rider -->
+                    <tr>
+                        <th class="bold" ​​>Additional Accidental Death, Disability and Burns Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">EAD2</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{EADExpDate}}</td>
+                        <td>Up to {{EADAmount}}</td>
+                    </tr>
+                    <!-- For Accidental Death -->
+                    <tr>
+                        <th class="bold pl-10" ​​>For Accidental Death</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{EADAccidentalDeathAmount}}</td>
+                    </tr>
+                    <!-- For Total Disability or Third-Degree Burns due to accident -->
+                    <tr>
+                        <th class="bold pl-10" ​​>For Total Disability or Third-Degree Burns due to accident</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{EADTDBAmount}}</td>
+                    </tr>
+                    <!-- For Partial Disability or Second-Degree Burns due to accident -->
+                    <tr>
+                        <th class="bold pl-10" ​​>For Partial Disability or Second-Degree Burns due to accident</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{EADPDBAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- AIA 100 ការពារPRO Rider -->
+                    <tr style="display: {{IsJAExists}};">
+                        <th class="bold" ​​>AIA 100 ការពារ<sup>PRO</sup> <span style="font-weight: 900;">Rider</span></th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">JA001</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{JAPProExpDate}}</td>
+                        <td>Up to {{JAPProAmount}}</td>
+                    </tr>
+                    <!-- Diabetes Complication Benefit -->
+                    <tr style="display: {{IsJAExists}};">
+                        <th class="bold pl-10" ​​>Diabetes Complication Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{DiabetesComplicationAmount}}</td>
+                    </tr>
+                    <!-- Early-Stage Critical Illness Benefit -->
+                    <tr style="display: {{IsJAExists}};">
+                        <th class="bold pl-10" ​​>Early-Stage Critical Illness Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{EarlyStageCriticalIllnessAmount}}</td>
+                    </tr>
+                    <!-- Late-Stage Critical Illness Benefit -->
+                    <tr style="display: {{IsJAExists}};">
+                        <th class="bold pl-10" ​​>Late-Stage Critical Illness Benefit</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>Up to {{LateStageCriticalIllnessAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- AIA ការពារ PREMIUM Rider -->
+                    <tr style="display: {{IsWAExists}};">
+                        <th class="bold" ​​>AIA ការពារ PREMIUM Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">WA001</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{WAExpDate}}</td>
+                        <td>Up to {{WAPremiumAmount}}</td>
+                    </tr>
+                    <!-- Waive Premium upon – Early-Stage Critical Illness Diagnosis -->
+                    <tr style="display: {{IsWAExists}};">
+                        <th class="bold pl-10" ​​>Waive Premium upon – Early-Stage Critical Illness Diagnosis</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{WAWaivePremiumEarlyStageCriticalIllnessAmount}}</td>
+                    </tr>
+                    <!-- Waive Premium upon – Late-Stage Critical Illness Diagnosis -->
+                    <tr style="display: {{IsWAExists}};">
+                        <th class="bold pl-10" ​​>Waive Premium upon – Late-Stage Critical Illness Diagnosis</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{WAWaivePremiumLateStageCriticalIllnessAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Accidental Hospitalisation Allowance Rider -->
+                    <tr style="display: {{IsAHAExists}};">
+                        <th class="bold" ​​>Accidental Hospitalisation Allowance Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">AHA3</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{AHAExpDate}}</td>
+                        <td>Up to {{AHABenefitAmount}}</td>
+                    </tr>
+                    <!-- For Ordinary Hospitalisation -->
+                    <tr style="display: {{IsAHAExists}};">
+                        <th class="bold pl-10" ​​>For Ordinary Hospitalisation</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{AHAOHAmount}}</td>
+                    </tr>
+                    <!-- For ICU Room -->
+                    <tr style="display: {{IsAHAExists}};">
+                        <th class="bold pl-10" ​​>For ICU Room</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{AHAICURoomAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Family Allowance Rider -->
+                    <tr>
+                        <th class="bold" ​​>Family Allowance Rider </th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">FAR2</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{FARExpDate}}</td>
+                        <td>Up to {{FARBenefitAmount}}</td>
+                    </tr>
+                    <!-- Yearly Allowance -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Yearly Allowance</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{FARYearlyAllowanceAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Hospital Allowance Benefit Rider -->
+                    <tr style="display: {{IsJHAxists}};">
+                        <th class="bold" ​​>Hospital Allowance Benefit Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">JHA0</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{JHAExpDate}}</td>
+                        <td>Up to {{JHABenefitAmount}}</td>
+                    </tr>
+                    <!-- For Ordinary Hospitalisation -->
+                    <tr style="display: {{IsJHAxists}};">
+                        <th class="bold pl-10" ​​>For Ordinary Hospitalisation</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{JHAOHAmount}}</td>
+                    </tr>
+                    <!-- For ICU Room -->
+                    <tr style="display: {{IsJHAxists}};">
+                        <th class="bold pl-10" ​​>For ICU Room</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{JHAICURoomAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- Juvenile Accidental Benefit Rider -->
+                    <tr style="display: {{IsJADxists}};">
+                        <th class="bold" ​​>Juvenile Accidental Benefit Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">JAD0</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{JADExpDate}}</td>
+                        <td>Up to {{JADAmount}}</td>
+                    </tr>
+                    <!-- For Accidental Death -->
+                    <tr style="display: {{IsJADxists}};">
+                        <th class="bold pl-10" ​​>For Accidental Death</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{JADAccidentalDeathAmount}}</td>
+                    </tr>
+                    <!-- For Total Disability or Third-Degree Burns due to accident -->
+                    <tr style="display: {{IsJADxists}};">
+                        <th class="bold pl-10" ​​>For Total Disability or Third-Degree Burns due to accident</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{JADTDBAmount}}</td>
+                    </tr>
+                    <!-- For Partial Disability or Second-Degree Burns due to accident -->
+                    <tr style="display: {{IsJADxists}};">
+                        <th class="bold pl-10" ​​>For Partial Disability or Second-Degree Burns due to accident</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{JADPDBAmount}}</td>
+                    </tr>
+                    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                    <!-- AIA ការពារ PREMIUMPAYOR Rider -->
+                    <tr>
+                        <th class="bold" ​​>AIA ការពារ PREMIUM<sup>PAYOR</sup> Rider</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">WA001</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{InsuredFullName}}</td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;">{{WAPayorExpDate}}</td>
+                        <td></td>
+                    </tr>
+                    <!-- Waive Premium upon – Early-Stage Critical Illness Diagnosis -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Waive Premium upon – Early-Stage Critical Illness Diagnosis</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>{{WAPayorWaivePremiumEarlyStageCriticalIllnessAmount}}</td>
+                    </tr>
+                    <!-- Waive Premium upon – Late-Stage Critical Illness Diagnosis -->
+                    <tr>
+                        <th class="bold pl-10" ​​>Waive Premium upon – Late-Stage Critical Illness Diagnosis</th>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td rowspan="{{RowSpan}}" style="vertical-align: middle;"></td>
+                        <td>Up to {{WAPayorWaivePremiumLateStageCriticalIllnessAmount}}</td>
+                    </tr>
+                </table>
+                <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+                <table class="table-none-border" style="margin-top:10px;">
+                    <thead>
+                        <tr>
+                            <th style="border:none; width: 50%; vertical-align:middle">{{BillFreq}} Premium&nbsp;&nbsp; <b style="font-weight:bold;">USD {{BillFreqAmount}}</b></th>
+                            <th style="border:none; width: 50%; vertical-align:middle">Premium Cessation Date &nbsp;&nbsp;<b style="font-weight:bold;">{{RiskCessationDate}}</b></th>
+                        </tr>
+                    </thead>
+                </table>
+            </div>
+            <br>
+            <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+            <p><span class="bold ">Key Terms and Conditions:</span></p>
+            <ol type="a" class="key-terms">
+                <li>
+                    The premium is payable in advance and variable subject to the terms and conditions of the Policy.
+                </li>
+                <li>
+                    Notice of a claim must be provided to the Company within 90 days of the occurrence of any event which may give rise to a claim under this Policy.
+                    Should you wish to make a claim for your Policy, please contact your AIA insurance agent or AIA Client Care at (855) 86 999 242
+                    or email to <a href="mailto:Kh.claim@aia.com">Kh.claim@aia.com</a>.
+                </li>
+                <li class="display:{{HasAnyRider}};">
+                    Subject to terms and condition of the Rider (s) attached to this Basic Product, premium for
+                    <span class="color-green">
+                        <span style="display: {{IsJAExists}};">AIA 100 ការពារ<sup>PRO</sup> Rider,</span>
+                        <span style="display: {{IsWAExists}};">AIA ការពារ PREMIUM Rider,</span>
+                        <span style="display: {{IsWAPayorExists}};">AIA ការពារ PREMIUM<sup>PAYOR</sup> Rider,</span>
+                        <span style="display: {{IsAHAExists}};"> Accidental Hospitalisation Allowance Rider,</span>
+                        <span style="display: {{HasAnyOtherRiders}};"> and </span>
+                        <span style="display: {{IsJHAxists}};">Hospital Allowance Benefit Rider</span>
+                    </span>
+                    may be adjusted by the Company at Due Date by giving you not less than 30 days’ prior written notice.
+                </li>
+                <li>
+                    You may at any time request in writing to the Company (in the Company’s prescribed form) to terminate this Policy and receive
+                    Surrender Value (as stated in the Insurance Proposal) less any indebtedness.
+                </li>
+                <li>
+                    Any person may seek to nullify this Policy should the provision of the Policy be inconsistent with any compulsory execution of laws, public order, and good morals.
+                    Any person may seek to nullify this Policy should the Policy be inconsistent with the forms required by the laws in force.
+                </li>
+            </ol>
+            <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+            <table class="table-none-border">
+                <tr style="margin-bottom: 20px;">
+                    <td class="text-left"></td>Approved by</td>
+                    <td class="text-right">Acknowledged and accepted by</td>
+                </tr>
+                <tr>
+                    <td><img class="sign" src="{{Signature}}"></td>
+                <tr>
+                    <td style="text-align: left; font-weight:bold;">{{CEOFullName}}<br>Chief Executive Officer</td>
+                    <td style="text-align: right; font-weight: bold;">{{Despatch_Name_X80}}<br>Policy Owner</td>
+                </tr>
+            </table>
+            <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
+        </div>
+    </page>
+    <!-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------->
 </body>
 </html>
