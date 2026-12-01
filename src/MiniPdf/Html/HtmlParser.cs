@@ -64,6 +64,19 @@ public static class HtmlParser
             if (text.Length == 0) return;
             var t = WebUtility.HtmlDecode(text.ToString());
             var cur = Current();
+            if (cur.Tag is "table" or "tbody" or "thead" or "tfoot" or "tr" && !string.IsNullOrWhiteSpace(t))
+            {
+                // HTML5 "foster parenting": stray text inside a table (outside any cell) goes before the table
+                var table = stack.LastOrDefault(e => e.Tag == "table");
+                if (table?.Parent is { } host)
+                {
+                    int at = host.Children.IndexOf(table);
+                    if (at > 0 && host.Children[at - 1].IsText) host.Children[at - 1].Text += t;
+                    else host.Children.Insert(Math.Max(0, at), new HtmlNode { Text = t, Parent = host });
+                    text.Clear();
+                    return;
+                }
+            }
             if (cur.Children.Count > 0 && cur.Children[^1].IsText) cur.Children[^1].Text += t;
             else cur.Children.Add(new HtmlNode { Text = t, Parent = cur });
             text.Clear();

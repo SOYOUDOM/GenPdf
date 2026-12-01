@@ -137,7 +137,10 @@ public class DefaultFontProvider : FontProvider
         {
             foreach (var dir in new[]
             {
-                Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "/usr/share/fonts", "/usr/local/share/fonts", "/Library/Fonts",
+                Environment.GetFolderPath(Environment.SpecialFolder.Fonts),
+                // Windows 10+: fonts installed "for current user only"
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts"),
+                "/usr/share/fonts", "/usr/local/share/fonts", "/Library/Fonts",
                 "/System/Library/Fonts", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".fonts")
             })
                 if (!string.IsNullOrEmpty(dir)) AddDirectory(dir);

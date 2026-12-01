@@ -42,6 +42,12 @@ public class ConverterProperties
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
     /// <summary>Page margin in points when the CSS has no @page margin (default 36pt = 0.5in).</summary>
     public ConverterProperties SetDefaultMargin(float points) { Margin = points; return this; }
+    internal bool ShrinkToFit = true;
+    /// <summary>
+    /// Like Chrome's print-to-PDF: when content is wider than the page (e.g. a 21cm wide wrapper plus padding),
+    /// lay it out at its full width and scale every page down to fit (at most to 50%). Default true.
+    /// </summary>
+    public ConverterProperties SetShrinkToFit(bool shrink) { ShrinkToFit = shrink; return this; }
     /// <summary>Extra CSS applied after the document's own styles.</summary>
     public ConverterProperties AddCss(string css) { ExtraCss = (ExtraCss ?? "") + "\n" + css; return this; }
 }
@@ -79,11 +85,20 @@ public static class HtmlConverter
         var b = new HtmlBuilder(props ?? new ConverterProperties());
         var root = HtmlParser.Parse(html);
         b.Prepare(root);
-        var size = b.PageSize;
+        var real = b.PageSize;
+        float avail = real.GetWidth() - b.MarginLeft - b.MarginRight;
+        float scale = 1;
+        if (b.ShrinkToFit)
+        {
+            float need = b.RequiredWidth(root);
+            if (need > avail + 0.5f) scale = Math.Max(0.5f, avail / need);
+        }
+        var size = scale < 1 ? new PageSize(real.GetWidth() / scale, real.GetHeight() / scale) : real;
         pdf.SetDefaultPageSize(size);
         var doc = new Document(pdf, size);
-        doc.SetMargins(b.MarginTop, b.MarginRight, b.MarginBottom, b.MarginLeft);
+        doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         b.InstallPageDecorations(pdf);
+        if (scale < 1) InstallShrink(pdf, real, scale);
         if (b.Title != null) pdf.GetDocumentInfo().SetTitle(b.Title);
         foreach (var (k, v) in b.Meta)
         {
@@ -92,8 +107,23 @@ public static class HtmlConverter
             else if (k == "keywords") pdf.GetDocumentInfo().SetKeywords(v);
         }
         pdf.GetDocumentInfo().SetCreator("MiniPdf HtmlConverter");
-        foreach (var e in b.Build(root, size.GetWidth() - b.MarginLeft - b.MarginRight)) doc.Add(e);
+        foreach (var e in b.Build(root, size.GetWidth() - (b.MarginLeft + b.MarginRight) / scale)) doc.Add(e);
         return doc;
+    }
+
+    /// <summary>Scales every page (laid out on an enlarged virtual page) down to the real paper size.</summary>
+    private static void InstallShrink(PdfDocument pdf, PageSize real, float scale)
+    {
+        pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
+        {
+            var page = e.GetPage();
+            new PdfCanvas(page, true).SaveState().ConcatMatrix(scale, 0, 0, scale, 0, 0);
+            new PdfCanvas(page).RestoreState();
+            page.SetMediaBox(new Rectangle(0, 0, real.GetWidth(), real.GetHeight()));
+            foreach (var annot in page.GetAnnotations())
+                if (annot.GetAsArray(PdfName.Rect) is { } rect)
+                    foreach (var v in rect.OfType<PdfNumber>()) v.SetValue(v.Value * scale);
+        });
     }
 
     /// <summary>Converts HTML into layout elements (Paragraph, Table, List, Div, Image ...) without creating a PDF.</summary>
@@ -409,6 +439,36 @@ internal sealed class HtmlBuilder
     }
 
     // ===================================================================== building
+
+    internal bool ShrinkToFit => _props.ShrinkToFit;
+
+    /// <summary>Width the content needs: explicit (non-percent) widths plus the horizontal margins, borders and paddings around them.</summary>
+    internal float RequiredWidth(HtmlNode root)
+    {
+        var body = root.Find("body") ?? root;
+        return Required(body);
+        float Required(HtmlNode n)
+        {
+            if (n.IsText) return 0;
+            var st = Style(n);
+            if (st.Display == "none" || st.Get("position") is "absolute" or "fixed") return 0;
+            float L(string p) => st.Get(p) == "auto" || st.Percent(p) != null ? 0 : Math.Max(0, st.Length(p) ?? 0);
+            float B(string side) => BorderOf(st, side)?.GetWidth() ?? 0;
+            float frame = L("padding-left") + L("padding-right") + B("left") + B("right");
+            float outer = L("margin-left") + L("margin-right");
+            float inner = 0;
+            if (st.Get("width") is { } wv && wv != "auto" && st.Percent("width") == null && st.Length("width") is float w)
+                inner = (st.Get("box-sizing") ?? "content-box") == "border-box" ? Math.Max(0, w - frame) : w;
+            if (st.Get("min-width") is not null && st.Percent("min-width") == null && st.Length("min-width") is float mw) inner = Math.Max(inner, mw);
+            float children = 0;
+            if (n.Tag is not ("table" or "tr" or "thead" or "tbody" or "tfoot" or "img" or "svg"))
+                foreach (var c in n.Children) children = Math.Max(children, Required(c));
+            float content = Math.Max(inner, children);
+            if (content <= 0) return 0;
+            if (n.Tag is "td" or "th") return content;
+            return outer + frame + content;
+        }
+    }
 
     private float _contentWidth;
 
@@ -921,7 +981,8 @@ internal sealed class HtmlBuilder
             }
 
         Table table;
-        if (colW.All(c => c.pt != null || c.pct != null))
+        bool fixedLayout = (st.Get("table-layout") ?? "auto").Equals("fixed", StringComparison.OrdinalIgnoreCase) && tableW != null;
+        if (fixedLayout && colW.All(c => c.pt != null || c.pct != null))
         {
             float tw = tableW ?? avail;
             var widths = colW.Select(c => c.pct != null ? UnitValue.CreatePercentValue(c.pct.Value) : UnitValue.CreatePointValue(c.pt!.Value)).ToArray();
@@ -932,13 +993,18 @@ internal sealed class HtmlBuilder
         }
         else
         {
+            // automatic layout (CSS default): widths are hints, content min widths always win
             table = new Table(numCols);
+            if (colW.Any(c => c.pt != null || c.pct != null)) table.ColumnHints = colW;
             if (fullWidth) table.UseAllAvailableWidth();
             else if (tableW != null) table.SetWidth(st.Percent("width") is float tp ? UnitValue.CreatePercentValue(tp) : UnitValue.CreatePointValue(tableW.Value));
         }
+        bool collapse = (st.Get("border-collapse") ?? "separate").Equals("collapse", StringComparison.OrdinalIgnoreCase);
 
         float cellAvail = (tableW ?? avail) / numCols;
-        void AddRows(List<HtmlNode> rows, Action<Cell> add)
+        var edgeCells = new List<(Cell cell, bool top, bool bottom, bool left, bool right)>();
+        int totalRows = header.Count + body.Count + footer.Count;
+        void AddRows(List<HtmlNode> rows, Action<Cell> add, int baseRow)
         {
             var occupied = new HashSet<(int, int)>();
             for (int r = 0; r < rows.Count; r++)
@@ -948,19 +1014,42 @@ internal sealed class HtmlBuilder
                 {
                     var cell = MakeCell(info, rowStyle, cellAvail * info.ColSpan);
                     add(cell);
+                    int er = baseRow + r;
+                    edgeCells.Add((cell, er == 0, er + info.RowSpan >= totalRows, info.Col == 0, info.Col + info.ColSpan >= numCols));
                     for (int rr = r; rr < r + info.RowSpan; rr++)
                         for (int cc = info.Col; cc < info.Col + info.ColSpan; cc++) occupied.Add((rr, cc));
                 }
                 // pad short rows so the next row starts in the right column
                 for (int c = 0; c < numCols; c++)
-                    if (!occupied.Contains((r, c))) { add(new Cell().SetBorder(Border.NO_BORDER)); occupied.Add((r, c)); }
+                    if (!occupied.Contains((r, c)))
+                    {
+                        var filler = new Cell().SetBorder(Border.NO_BORDER);
+                        add(filler); occupied.Add((r, c));
+                        edgeCells.Add((filler, baseRow + r == 0, baseRow + r + 1 >= totalRows, c == 0, c == numCols - 1));
+                    }
             }
         }
-        AddRows(header, c => table.AddHeaderCell(c));
-        AddRows(body, c => table.AddCell(c));
-        AddRows(footer, c => table.AddFooterCell(c));
+        AddRows(header, c => table.AddHeaderCell(c), 0);
+        AddRows(body, c => table.AddCell(c), header.Count);
+        AddRows(footer, c => table.AddFooterCell(c), header.Count + body.Count);
 
         ApplyBox(table, st, avail, table: true);
+        if (collapse)
+        {
+            // collapsing border model: tables have no padding; the table border merges into the outer cell borders
+            table.SetPaddings(0, 0, 0, 0);
+            Border? Wider(Border? a, Border? b) => a == null ? b : b == null ? a : b.GetWidth() > a.GetWidth() ? b : a;
+            Border? bt = BorderOf(st, "top"), bb = BorderOf(st, "bottom"), bl = BorderOf(st, "left"), br = BorderOf(st, "right");
+            foreach (var (cell, top, bottom, left, right) in edgeCells)
+            {
+                Border? Own(Property prop) => cell.GetOwnProperty(prop) is Border b && b.GetWidth() > 0 ? b : null;
+                if (top && bt != null) cell.SetBorderTop(Wider(Own(Property.BORDER_TOP), bt)!);
+                if (bottom && bb != null) cell.SetBorderBottom(Wider(Own(Property.BORDER_BOTTOM), bb)!);
+                if (left && bl != null) cell.SetBorderLeft(Wider(Own(Property.BORDER_LEFT), bl)!);
+                if (right && br != null) cell.SetBorderRight(Wider(Own(Property.BORDER_RIGHT), br)!);
+            }
+            if (edgeCells.Count > 0) table.SetBorder(Border.NO_BORDER);
+        }
         ApplyTextProps(table, st);
         if (st.Get("page-break-inside") == "avoid") table.SetKeepTogether(true);
         return table;

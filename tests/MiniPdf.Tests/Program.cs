@@ -261,6 +261,43 @@ if (khmerFont != null)
         Assert(t == "Hello " + s, t);
     });
 
+Test("HTML: auto table layout keeps long tokens whole (percent widths are hints)", () =>
+{
+    var b = Html("<table style='width:100%;border-collapse:collapse'><tr><td style='width:45%'>Type</td><td style='width:6%'>F</td>" +
+                 "<td style='width:10%'>{{WAPayorWaivePremiumEarlyStageCriticalIllnessAmount}}</td></tr></table>");
+    var t = Text(b);
+    Assert(t.Contains("{{WAPayorWaivePremiumEarlyStageCriticalIllnessAmount}}"), t);
+});
+
+Test("table column distribution with hints honours minimum widths", () =>
+{
+    var hints = new (float?, float?)[] { (null, 45f), (null, 6f), (null, 12f), (null, 12f), (null, 10f) };
+    var min = new float[] { 50, 20, 60, 100, 200 };
+    var max = new float[] { 300, 30, 80, 140, 220 };
+    var w = MiniPdf.Layout.Renderer.LayoutEngine.DistributeWithHints(hints, min, max, null, true, 500);
+    Assert(Math.Abs(w.Sum() - 500) < 0.1, $"sum {w.Sum()}");
+    for (int i = 0; i < w.Length; i++) Assert(w[i] >= min[i] - 0.01, $"col {i}: {w[i]} < {min[i]}");
+    var wide = MiniPdf.Layout.Renderer.LayoutEngine.DistributeWithHints(hints, min, max, null, true, 2000);
+    Assert(wide[0] > 2000 * 0.44, $"percent column got {wide[0]}");
+});
+
+Test("HTML: content wider than the page is shrunk to fit (like Chrome print)", () =>
+{
+    var b = Html("<div style='width:21cm;padding:0 40px'>wide content</div>");
+    using var r = new PdfDocument(new PdfReader(b));
+    var box = r.GetFirstPage().GetMediaBox();
+    Assert(Math.Abs(box.GetWidth() - PageSize.A4.GetWidth()) < 0.5, $"width {box.GetWidth()}");
+    Assert(PdfTextExtractor.GetTextFromPage(r.GetFirstPage()) == "wide content", "text");
+    var off = Html("<div style='width:21cm;padding:0 40px'>wide content</div>", new MiniPdf.Html.ConverterProperties().SetShrinkToFit(false));
+    Assert(Text(off) == "wide content", "no shrink");
+});
+
+Test("HTML: stray text inside a table row is foster-parented", () =>
+{
+    var t = Text(Html("<table><tr><td>cell</td>Approved by</td></tr></table>"));
+    Assert(t.Contains("Approved by") && t.Contains("cell"), t);
+});
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {
