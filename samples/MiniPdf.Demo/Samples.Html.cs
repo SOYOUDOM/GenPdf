@@ -28,7 +28,9 @@ public static partial class Samples
         //   props.SetFontProvider(new DefaultFontProvider().AddFont(@"C:\Fonts\KhmerOS.ttf"));
 
         // 1) plain conversion
-        HtmlConverter.ConvertToPdf(File.ReadAllText(htmlPath), new FileStream(dest, FileMode.Create), props);
+        // the caller owns the stream, so close it (otherwise the file stays locked on Windows and step 3 cannot read it)
+        using (var fs = new FileStream(dest, FileMode.Create))
+            HtmlConverter.ConvertToPdf(File.ReadAllText(htmlPath), fs, props);
 
         // 2) the same HTML, password protected (open password "1234")
         var encrypted = Path.ChangeExtension(dest, ".encrypted.pdf");
