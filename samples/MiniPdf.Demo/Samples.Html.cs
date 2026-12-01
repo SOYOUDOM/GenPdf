@@ -21,7 +21,7 @@ public static partial class Samples
     /// <summary>Khmer HTML statement with @font-face fonts, encrypted, then merged with the showcase.</summary>
     public static void HtmlKhmerStatement(string dest)
     {
-        var htmlPath = Asset("html/policy_statement_km.html");
+        var htmlPath = Asset("html/Oudom Soeksa.html");
         var props = new ConverterProperties()
             .SetBaseUri(Path.GetDirectoryName(htmlPath)!);   // resolves url("../fonts/...") and images
         // Fonts can also be registered in code instead of @font-face:
