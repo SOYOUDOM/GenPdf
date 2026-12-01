@@ -1,5 +1,7 @@
 bin/
 obj/
 output/
+html-compare/
+tools/shaping/fuzz.txt
 *.user
 .vs/
