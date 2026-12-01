@@ -13,6 +13,7 @@ public class FontProvider
     {
         public string Family = "";
         public bool Bold, Italic, Standard;
+        public int Weight = 400;
         public string? Path;
         public byte[]? Data;
         public string? StandardName;
@@ -31,9 +32,9 @@ public class FontProvider
         void Std(string family, string regular, string bold, string italic, string boldItalic)
         {
             _faces.Add(new Face { Family = family, Standard = true, StandardName = regular });
-            _faces.Add(new Face { Family = family, Bold = true, Standard = true, StandardName = bold });
+            _faces.Add(new Face { Family = family, Bold = true, Weight = 700, Standard = true, StandardName = bold });
             _faces.Add(new Face { Family = family, Italic = true, Standard = true, StandardName = italic });
-            _faces.Add(new Face { Family = family, Bold = true, Italic = true, Standard = true, StandardName = boldItalic });
+            _faces.Add(new Face { Family = family, Bold = true, Weight = 700, Italic = true, Standard = true, StandardName = boldItalic });
         }
         Std("helvetica", StandardFonts.HELVETICA, StandardFonts.HELVETICA_BOLD, StandardFonts.HELVETICA_OBLIQUE, StandardFonts.HELVETICA_BOLDOBLIQUE);
         Std("times", StandardFonts.TIMES_ROMAN, StandardFonts.TIMES_BOLD, StandardFonts.TIMES_ITALIC, StandardFonts.TIMES_BOLDITALIC);
@@ -55,16 +56,25 @@ public class FontProvider
     {
         var ttf = new TrueTypeFont(data);
         string sub = ttf.SubfamilyName.ToLowerInvariant();
+        // like browsers, prefer the typographic family (name ID 16): "AIA Everest Medium" -> "AIA Everest"
+        string fam = family ?? (ttf.TypographicFamilyName.Length > 0 ? ttf.TypographicFamilyName : ttf.FamilyName);
+        int weight = ttf.WeightClass is >= 1 and <= 1000 ? ttf.WeightClass : 400;
+        if (bold == true && weight < 600) weight = 700;
+        if (bold == false && weight >= 600) weight = 400;
         var face = new Face
         {
-            Family = (family ?? ttf.FamilyName).ToLowerInvariant(),
-            Bold = bold ?? (ttf.WeightClass >= 600 || sub.Contains("bold")),
+            Family = fam.ToLowerInvariant(),
+            Bold = bold ?? (weight >= 600 || sub.Contains("bold")),
             Italic = italic ?? (ttf.ItalicAngle != 0 || sub.Contains("italic") || sub.Contains("oblique")),
+            Weight = weight,
             Data = data, Path = path
         };
+        if (face.Bold && face.Weight < 600) face.Weight = 700;
         _faces.Add(face);
-        // also reachable by PostScript name
+        // also reachable by PostScript name and by its plain family name (e.g. "AIA Everest Medium")
         _aliases.TryAdd(ttf.PostScriptName.ToLowerInvariant(), face.Family);
+        if (ttf.FamilyName.Length > 0 && !ttf.FamilyName.Equals(face.Family, StringComparison.OrdinalIgnoreCase))
+            _aliases.TryAdd(ttf.FamilyName.ToLowerInvariant(), face.Family);
         return this;
     }
 
@@ -103,15 +113,27 @@ public class FontProvider
         var fam = family.Trim().Trim('"', '\'').ToLowerInvariant();
         for (int guard = 0; guard < 4 && !_faces.Any(f => f.Family == fam) && _aliases.TryGetValue(fam, out var target); guard++) fam = target;
         var faces = _faces.Where(f => f.Family == fam).ToList();
+        // "AIA Everest" also finds faces registered as "AIA Everest Medium", "AIA Everest Bold" ... (fonts without name ID 16)
+        if (faces.Count == 0) faces = _faces.Where(f => f.Family.StartsWith(fam + " ", StringComparison.Ordinal)).ToList();
         if (faces.Count == 0) return null;
-        var exact = faces.FirstOrDefault(f => f.Bold == bold && f.Italic == italic);
-        if (exact != null) return Load(exact);
-        var sameWeight = faces.FirstOrDefault(f => f.Bold == bold);
-        var sameStyle = faces.FirstOrDefault(f => f.Italic == italic);
-        var pick = sameWeight ?? sameStyle ?? faces[0];
-        simulateBold = bold && !pick.Bold;
+        var styled = faces.Where(f => f.Italic == italic).ToList();
+        if (styled.Count == 0) styled = faces;
+        var pick = styled.OrderBy(f => WeightDistance(f.Weight, bold ? 700 : 400)).First();
+        simulateBold = bold && pick.Weight < 600;
         simulateItalic = italic && !pick.Italic;
         return Load(pick);
+    }
+
+    /// <summary>CSS font matching order: for 400 try 500, then lighter, then heavier; for 700 try heavier, then lighter.</summary>
+    private static int WeightDistance(int have, int want)
+    {
+        if (have == want) return 0;
+        if (want == 400)
+        {
+            if (have == 500) return 1;
+            return have < 400 ? 10 + (400 - have) : 2000 + have;
+        }
+        return have > want ? have - want : 1000 + (want - have);
     }
 
     public PdfFont GetDefault(bool bold, bool italic, out bool simBold, out bool simItalic) =>

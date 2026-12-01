@@ -298,6 +298,16 @@ Test("HTML: stray text inside a table row is foster-parented", () =>
     Assert(t.Contains("Approved by") && t.Contains("cell"), t);
 });
 
+if (khmerFont != null)
+    Test("HTML: font-family finds weight variants (\"AIA Everest\" -> \"AIA Everest Medium\")", () =>
+    {
+        var fp = new MiniPdf.Html.DefaultFontProvider().AddFont(khmerFont, "AIA Everest Medium");
+        var f = fp.Find("AIA Everest", false, false, out _, out var _);
+        Assert(f != null && !f.GetFontName().Contains("Helvetica") && !f.GetFontName().Contains("Times"), f?.GetFontName() ?? "not found");
+        fp.Find("AIA Everest", true, false, out var simBold, out _);
+        Assert(simBold, "bold must be simulated when only a medium weight exists");
+    });
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {
