@@ -21,11 +21,14 @@ public static partial class Samples
     /// <summary>Khmer HTML statement with @font-face fonts, encrypted, then merged with the showcase.</summary>
     public static void HtmlKhmerStatement(string dest)
     {
+        // A private template (gitignored, e.g. "Oudom Soeksa.html") is used when present, else the shipped demo.
         var htmlPath = Asset("html/Oudom Soeksa.html");
+        if (!File.Exists(htmlPath)) htmlPath = Asset("html/policy_statement_km.html");
         var props = new ConverterProperties()
-            .SetBaseUri(Path.GetDirectoryName(htmlPath)!);   // resolves url("../fonts/...") and images
-        // Fonts can also be registered in code instead of @font-face:
-        //   props.SetFontProvider(new DefaultFontProvider().AddFont(@"C:\Fonts\KhmerOS.ttf"));
+            .SetBaseUri(Path.GetDirectoryName(htmlPath)!)    // resolves url("../fonts/...") and images
+            // every font in assets/fonts (also private, gitignored ones such as Hanuman or AIA Everest)
+            .SetFontProvider(new DefaultFontProvider().AddDirectory(Asset("fonts")));
+        // Fonts can also be registered one by one: new DefaultFontProvider().AddFont(@"C:\Fonts\KhmerOS.ttf")
 
         // 1) plain conversion
         // the caller owns the stream, so close it (otherwise the file stays locked on Windows and step 3 cannot read it)
