@@ -23,6 +23,8 @@ public sealed class TrueTypeFont
     public string PostScriptName { get; private set; } = "Font";
     public string FamilyName { get; private set; } = "";
     public string SubfamilyName { get; private set; } = "";
+    /// <summary>Typographic family (name ID 16), e.g. "AIA Everest" for a font whose family name is "AIA Everest Medium"; empty if absent.</summary>
+    public string TypographicFamilyName { get; private set; } = "";
     public int FsType { get; private set; }
     private int _indexToLocFormat;
 
@@ -125,13 +127,14 @@ public sealed class TrueTypeFont
         {
             int r = o + 6 + i * 12;
             int platform = U16(Data, r), nameId = U16(Data, r + 6), len = U16(Data, r + 8), off = U16(Data, r + 10);
-            if (nameId != 1 && nameId != 2 && nameId != 6) continue;
+            if (nameId != 1 && nameId != 2 && nameId != 6 && nameId != 16) continue;
             string s = platform == 3 || platform == 0
                 ? Encoding.BigEndianUnicode.GetString(Data, strOff + off, len)
                 : Encoding.Latin1.GetString(Data, strOff + off, len);
             if (nameId == 6 && (PostScriptName == "Font" || platform == 3)) PostScriptName = new string(s.Where(c => c > 32 && c < 127 && "[](){}<>/%".IndexOf(c) < 0).ToArray());
             if (nameId == 1 && (FamilyName == "" || platform == 3)) FamilyName = s;
             if (nameId == 2 && (SubfamilyName == "" || platform == 3)) SubfamilyName = s;
+            if (nameId == 16 && (TypographicFamilyName == "" || platform == 3)) TypographicFamilyName = s;
         }
         if (PostScriptName.Length == 0) PostScriptName = "Font";
     }

@@ -242,6 +242,9 @@ public class Table : BlockElement<Table>
     internal readonly UnitValue[]? ColumnWidths;
     internal readonly int NumColumns;
     internal bool UseAllWidth;
+    /// <summary>CSS-style width hints per column (points or percent) used by the automatic layout as in browsers:
+    /// hints are honoured where possible but a column never gets narrower than its widest unbreakable content.</summary>
+    internal (float? pt, float? pct)[]? ColumnHints;
     internal readonly List<Cell> Body = new(), Header = new(), Footer = new();
     private readonly Dictionary<List<Cell>, (int row, int col, List<bool[]> occ)> _cursor = new();
     internal bool SkipFirstHeader, SkipLastFooter;

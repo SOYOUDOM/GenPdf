@@ -349,6 +349,7 @@ internal static class LayoutEngine
                 else if (ch == ' ') { Flush(); atoms.Add(new Atom { R = r, Text = " ", Width = r.Measure(" "), Space = true }); }
                 else if (IsCjk(ch)) { Flush(); word.Append(ch); Flush(); }
                 else if (ch == '-' || ch == '–' || ch == '/' || ch == '­') { word.Append(ch); Flush(); }
+                else if (ch is ',' or ';' or ')' or ']' or '}' && ci + 1 < r.Text.Length && r.Text[ci + 1] is '(' or '[' or '{') { word.Append(ch); Flush(); }
                 else word.Append(ch);
             }
             Flush();
@@ -824,6 +825,8 @@ internal static class LayoutEngine
             if (cmax > smax) for (int k = from; k < to; k++) max[k] += (cmax - smax) * (smax > 0 ? max[k] / smax : 1f / span);
             if (cmin > smin) for (int k = from; k < to; k++) min[k] += (cmin - smin) * (smin > 0 ? min[k] / smin : 1f / span);
         }
+        if (t.ColumnHints is { } hints && hints.Length == n && hints.Any(h => h.pt != null || h.pct != null))
+            return DistributeWithHints(hints, min, max, tableW, t.UseAllWidth, avail);
         float target = tableW ?? (t.UseAllWidth ? avail : Math.Min(avail, max.Sum()));
         float sumMax = max.Sum(), sumMin = min.Sum();
         var res = new float[n];
@@ -838,6 +841,86 @@ internal static class LayoutEngine
         }
         else for (int i = 0; i < n; i++) res[i] = target * min[i] / sumMin;
         return res;
+    }
+
+    /// <summary>
+    /// Browser-like automatic table layout with width hints (modelled on Blink's auto table layout):
+    /// every column gets its min-content width, then percent columns their percentage, fixed columns their width,
+    /// auto columns up to their max-content width; what is left goes to auto columns (else fixed, else percent ones).
+    /// When the hints do not fit, auto, then fixed, then percent columns shrink back towards their minimum.
+    /// </summary>
+    internal static float[] DistributeWithHints((float? pt, float? pct)[] hints, float[] min, float[] max, float? tableW, bool useAll, float avail)
+    {
+        int n = min.Length;
+        bool IsPct(int i) => hints[i].pct != null;
+        bool IsFixed(int i) => hints[i].pct == null && hints[i].pt != null;
+        bool IsAuto(int i) => hints[i].pct == null && hints[i].pt == null;
+        float pctSum = Enumerable.Range(0, n).Where(IsPct).Sum(i => hints[i].pct!.Value);
+        float pctScale = pctSum > 100 ? 100 / pctSum : 1;
+        float Pct(int i) => hints[i].pct!.Value * pctScale;
+        var effMax = new float[n];
+        for (int i = 0; i < n; i++) effMax[i] = IsFixed(i) ? Math.Max(min[i], hints[i].pt!.Value) : Math.Max(min[i], max[i]);
+
+        float W;
+        if (tableW != null) W = tableW.Value;
+        else if (useAll) W = avail;
+        else
+        {
+            // shrink-to-fit width, enlarged so that percent columns can get their share
+            float want = effMax.Sum();
+            float nonPct = Enumerable.Range(0, n).Where(i => !IsPct(i)).Sum(i => effMax[i]);
+            for (int i = 0; i < n; i++) if (IsPct(i) && Pct(i) > 0) want = Math.Max(want, effMax[i] * 100 / Pct(i));
+            if (pctSum > 0 && pctSum * pctScale < 100) want = Math.Max(want, nonPct * 100 / (100 - pctSum * pctScale));
+            else if (pctSum > 0 && nonPct > 0) want = avail;
+            W = Math.Min(avail, want);
+        }
+
+        var calc = (float[])min.Clone();
+        float available = W - min.Sum();
+        if (available > 0)
+            for (int i = 0; i < n; i++)
+                if (IsPct(i)) { float w = Math.Max(min[i], Pct(i) * W / 100); available -= w - calc[i]; calc[i] = w; }
+        if (available > 0)
+            for (int i = 0; i < n; i++)
+                if (IsFixed(i)) { float w = Math.Max(min[i], hints[i].pt!.Value); available -= w - calc[i]; calc[i] = w; }
+        if (available > 0)
+        {
+            float need = Enumerable.Range(0, n).Where(IsAuto).Sum(i => Math.Max(0, max[i] - calc[i]));
+            if (need > 0)
+            {
+                float f = Math.Min(1, available / need);
+                for (int i = 0; i < n; i++) if (IsAuto(i)) { float add = Math.Max(0, max[i] - calc[i]) * f; calc[i] += add; available -= add; }
+            }
+        }
+        if (available > 0.01f)
+        {
+            // expand: auto columns first (by max width), else fixed columns (by width), else percent columns (by percentage)
+            Func<int, bool>? group = Enumerable.Range(0, n).Any(IsAuto) ? IsAuto : Enumerable.Range(0, n).Any(IsFixed) ? IsFixed : Enumerable.Range(0, n).Any(IsPct) ? IsPct : null;
+            if (group != null)
+            {
+                var cols = Enumerable.Range(0, n).Where(group).ToList();
+                float weight = cols.Sum(i => IsPct(i) ? Pct(i) : calc[i]);
+                foreach (var i in cols) calc[i] += available * (weight > 0 ? (IsPct(i) ? Pct(i) : calc[i]) / weight : 1f / cols.Count);
+                available = 0;
+            }
+        }
+        else if (available < -0.01f)
+        {
+            // shrink: auto, then fixed, then percent columns, each towards its minimum
+            foreach (Func<int, bool> group in new Func<int, bool>[] { IsAuto, IsFixed, IsPct })
+            {
+                if (available >= -0.01f) break;
+                var cols = Enumerable.Range(0, n).Where(group).ToList();
+                float slack = cols.Sum(i => calc[i] - min[i]);
+                if (slack <= 0) continue;
+                float take = Math.Min(slack, -available);
+                foreach (var i in cols) calc[i] -= take * (calc[i] - min[i]) / slack;
+                available += take;
+            }
+        }
+        float total = calc.Sum();
+        if (total > avail && total > 0) for (int i = 0; i < n; i++) calc[i] *= avail / total; // never wider than the page
+        return calc;
     }
 
     private static List<LRow> LayoutSection(Table t, List<Cell> cells, Ctx tc, float[] colX)
