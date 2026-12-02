@@ -173,6 +173,9 @@ public class Image : AbstractElement<Image>, ILeafElement, IBlockElement
     internal readonly PdfXObject XObject;
     internal float? ScaledW, ScaledH;
     internal bool AutoScaleW, AutoScaleH;
+    /// <summary>HTML images: true when the CSS width or max-width is a percentage (min-content 0 in a table cell), false for
+    /// a fixed CSS size (min-content = its width); null for images not created from HTML.</summary>
+    internal bool? CssCompressible;
 
     public Image(ImageData data) => XObject = PdfImageXObject.For(data);
     public Image(PdfImageXObject xobject) => XObject = xobject;

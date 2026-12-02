@@ -20,7 +20,7 @@ public abstract class RootElement<T> : ElementPropertyContainer<T>, IHasDefaults
         _ => null
     };
 
-    private protected Ctx RootCtx => new(this, null);
+    private protected virtual Ctx RootCtx => new(this, null);
 
     /// <summary>Text width with the current document defaults (handy for manual layouts).</summary>
     public float MeasureText(string text, PdfFont? font = null, float? size = null)
@@ -64,6 +64,10 @@ public class Document : RootElement<Document>, IDisposable
     private float _top = 36, _right = 36, _bottom = 36, _left = 36;
     /// <summary>Paint text baselines on whole CSS pixels from the top of the page area, like Chrome (set by the HTML converter).</summary>
     internal bool SnapToCssPixels;
+    /// <summary>HTML: content wider than its container overflows it up to the right edge of the page area like in a browser (set by the HTML converter).</summary>
+    internal bool CssOverflow;
+
+    private protected override Ctx RootCtx => CssOverflow ? new(this, null, null, ContentX + ContentWidth + LayoutEngine.OverflowTolerance) : new(this, null);
     private Paginator? _paginator;
     private int _pageNumber;
     private readonly List<IBlockElement> _pendingKeepWithNext = new();

@@ -116,7 +116,7 @@ dl { margin-top: 1em; margin-bottom: 1em } dd { margin-left: 40px }
 hr { margin-top: 0.5em; margin-bottom: 0.5em; border-top: 1px solid #a0a0a0 }
 a:link, a[href] { color: #0000EE; text-decoration: underline }
 mark { background-color: yellow; color: black }
-th { font-weight: bold; text-align: center }
+th { font-weight: bold }
 td, th { padding: 1px; vertical-align: middle }
 center { text-align: center }
 fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 1px solid #c0c0c0 }
@@ -155,10 +155,15 @@ legend { padding: 0 2px }
         {
             var value = d.value.Contains("var(") ? cs.SubstituteVars(d.value) : d.value;
             if (value == null) continue;
-            foreach (var (p, v) in Expand(d.prop, value)) decls.Add((d.imp, d.origin, d.spec, d.order, p, v));
+            foreach (var (p, v) in Expand(d.prop, value))
+                if (!IsInvalid(p, v)) decls.Add((d.imp, d.origin, d.spec, d.order, p, v));
         }
 
         foreach (var d in decls) cs.Specified[d.prop] = d.value;
+        // th is centred only while its parent's text-align is the initial value (HTML rendering rules, Chrome's
+        // -internal-center); otherwise it inherits, e.g. body { text-align: justify } justifies header cells too
+        if (node.Tag == "th" && !cs.Specified.ContainsKey("text-align") && parent?.Get("text-align") is null or "start")
+            cs.Specified["text-align"] = "center";
 
         // font-size is computed first: everything else in em depends on it
         float parentSize = parent?.FontSize ?? 12;
@@ -189,6 +194,17 @@ legend { padding: 0 2px }
     }
 
     private static readonly string[] FontRelativeInherited = { "line-height", "letter-spacing", "word-spacing" };
+
+    private static readonly HashSet<string> NonNegative = new()
+    {
+        "width", "height", "min-width", "min-height", "max-width", "max-height", "padding-top", "padding-right", "padding-bottom",
+        "padding-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-radius",
+        "font-size", "line-height", "border-spacing", "gap", "row-gap", "column-gap", "flex-basis", "outline-width"
+    };
+
+    /// <summary>Negative lengths where CSS allows none make the declaration invalid: browsers drop it (the cascade falls back).</summary>
+    internal static bool IsInvalid(string prop, string value) =>
+        NonNegative.Contains(prop) && CssValues.Tokens(value).Any(t => t.Length > 1 && t[0] == '-' && (char.IsDigit(t[1]) || t[1] == '.'));
 
     /// <summary>HTML attributes that act like CSS (align, bgcolor, width, border, cellpadding ...).</summary>
     private static IEnumerable<(string, string)> PresentationalHints(HtmlNode n)

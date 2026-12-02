@@ -54,6 +54,7 @@ public static class HtmlParser
     public static HtmlNode Parse(string html)
     {
         var root = new HtmlNode { Tag = "#document" };
+        if (html.Length > 0 && html[0] == '﻿') html = html[1..]; // byte order mark
         var stack = new List<HtmlNode> { root };
         HtmlNode Current() => stack[^1];
         int i = 0, n = html.Length;
@@ -196,7 +197,54 @@ public static class HtmlParser
             if (!Void.Contains(tag) && !selfClose) stack.Add(node);
         }
         FlushText();
+        EnsureHtmlHeadBody(root);
         return root;
+    }
+
+    /// <summary>
+    /// Like the HTML5 tree builder: the document always has an &lt;html&gt; element whose content lives in a &lt;body&gt;
+    /// (created when the markup omits it), so <c>html</c>/<c>body</c> style rules and the UA body margin always apply.
+    /// Leading metadata (head, style, link, meta, title, script) stays before the body; content found before or after an
+    /// explicit &lt;body&gt; moves into it.
+    /// </summary>
+    private static void EnsureHtmlHeadBody(HtmlNode root)
+    {
+        static void Adopt(HtmlNode parent, IEnumerable<HtmlNode> nodes)
+        {
+            foreach (var x in nodes) { x.Parent = parent; parent.Children.Add(x); }
+        }
+        var html = root.Children.FirstOrDefault(c => c.Tag == "html");
+        if (html == null || root.Children.Any(c => c != html && (!c.IsText || !string.IsNullOrWhiteSpace(c.Text))))
+        {
+            var all = root.Children.ToList();
+            root.Children.Clear();
+            var newHtml = new HtmlNode { Tag = "html", Parent = root };
+            if (html != null) foreach (var a in html.Attributes) newHtml.Attributes[a.Key] = a.Value;
+            Adopt(newHtml, all.SelectMany(c => c == html ? html.Children.ToList() : new List<HtmlNode> { c }));
+            root.Children.Add(newHtml);
+            html = newHtml;
+        }
+        var body = html.Children.FirstOrDefault(c => c.Tag == "body");
+        var head = new List<HtmlNode>(); var before = new List<HtmlNode>(); var after = new List<HtmlNode>();
+        bool seenBody = false, content = false;
+        foreach (var c in html.Children)
+        {
+            if (c == body) { seenBody = true; continue; }
+            bool meta = c.Tag is "head" or "style" or "link" or "meta" or "title" or "base" or "script" || c.IsText && string.IsNullOrWhiteSpace(c.Text);
+            if (!seenBody && !content && meta) head.Add(c);
+            else if (!seenBody) { content = true; before.Add(c); }
+            else if (c.IsText && string.IsNullOrWhiteSpace(c.Text)) continue;
+            else after.Add(c);
+        }
+        if (body != null && before.Count == 0 && after.Count == 0) return;
+        body ??= new HtmlNode { Tag = "body" };
+        var inner = body.Children.ToList();
+        body.Children.Clear();
+        Adopt(body, before.Concat(inner).Concat(after));
+        html.Children.Clear();
+        Adopt(html, head);
+        body.Parent = html;
+        html.Children.Add(body);
     }
 
     private static void AddElement(HtmlNode parent, HtmlNode node)

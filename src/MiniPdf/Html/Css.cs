@@ -42,9 +42,40 @@ public static class CssParser
     public static CssStyleSheet Parse(string css, CssStyleSheet? into = null)
     {
         var sheet = into ?? new CssStyleSheet();
-        css = Regex.Replace(css, @"/\*.*?\*/", "", RegexOptions.Singleline);
-        ParseBlock(css, sheet);
+        ParseBlock(StripComments(css), sheet);
         return sheet;
+    }
+
+    /// <summary>
+    /// Removes comments outside strings. An unterminated comment runs to the end of the style sheet (CSS Syntax 3), so a
+    /// typo like <c>/* PAGE /</c> drops all the rules after it, exactly as in browsers.
+    /// </summary>
+    internal static string StripComments(string css)
+    {
+        if (!css.Contains("/*")) return css;
+        var sb = new System.Text.StringBuilder(css.Length);
+        for (int i = 0; i < css.Length; i++)
+        {
+            char c = css[i];
+            if (c is '"' or '\'')
+            {
+                int j = i + 1;
+                while (j < css.Length && css[j] != c && css[j] != '\n') j += css[j] == '\\' ? 2 : 1;
+                int end = Math.Min(css.Length, j + 1);
+                sb.Append(css, i, end - i);
+                i = end - 1;
+                continue;
+            }
+            if (c == '/' && i + 1 < css.Length && css[i + 1] == '*')
+            {
+                int e = css.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (e < 0) break;
+                i = e + 1;
+                continue;
+            }
+            sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private static void ParseBlock(string css, CssStyleSheet sheet)

@@ -15,7 +15,17 @@ internal sealed class Ctx
 {
     public readonly IPropertyContainer El;
     public readonly Ctx? Parent;
-    public Ctx(IPropertyContainer el, Ctx? parent) { El = el; Parent = parent; }
+    /// <summary>Set on a measuring pass: collects how far content sticks out to the right (CSS layout overflow).</summary>
+    public readonly OverflowProbe? Probe;
+    /// <summary>
+    /// HTML: content wider than its container may overflow it up to this x (the right edge of the page area) like in a
+    /// browser, instead of being squeezed (a table is never narrower than its min-content width, words do not split).
+    /// </summary>
+    public readonly float? OverflowLimit;
+    public Ctx(IPropertyContainer el, Ctx? parent, OverflowProbe? probe = null, float? overflowLimit = null)
+    {
+        El = el; Parent = parent; Probe = probe ?? parent?.Probe; OverflowLimit = overflowLimit ?? parent?.OverflowLimit;
+    }
     public Ctx Child(IPropertyContainer el) => new(el, this);
 
     public object? Get(Property p)
@@ -36,6 +46,16 @@ internal sealed class Ctx
     /// <summary>Non-inherited lookup (own + defaults only).</summary>
     public object? Own(Property p) => El.GetOwnProperty(p) ?? (El as IHasDefaults)?.GetDefaultProperty(p);
     public float OwnF(Property p, float def = 0) => Own(p) switch { float f => f, double d => (float)d, int i => i, _ => def };
+}
+
+/// <summary>
+/// Right edge of the content that does not fit its container (a table at its min-content width, a word longer than
+/// the line), like a browser's layout overflow. Used by the HTML converter for Chrome's print shrink-to-fit.
+/// </summary>
+internal sealed class OverflowProbe
+{
+    public float Right = float.NegativeInfinity;
+    public void Record(float right) { if (right > Right) Right = right; }
 }
 
 internal static class LayoutEngine
@@ -66,6 +86,22 @@ internal static class LayoutEngine
         return all;
     }
 
+    /// <summary>
+    /// Lays the elements out at <paramref name="width"/> without drawing them and returns the right edge of the content
+    /// that overflows (relative to the left of the area; negative infinity when everything fits).
+    /// </summary>
+    internal static float MeasureOverflow(IPropertyContainer root, IEnumerable<IBlockElement> elements, float width)
+    {
+        var probe = new OverflowProbe();
+        var rc = new Ctx(root, null, probe, width + OverflowTolerance);
+        foreach (var e in elements)
+            if (e.GetOwnProperty(Property.FIXED_POSITION) == null) LayoutBlock(e, rc, 0, width);
+        return probe.Right;
+    }
+
+    /// <summary>Content may overflow the page area by up to 1 CSS px (shrink-to-fit rounds the page width down to whole px).</summary>
+    internal const float OverflowTolerance = 0.75f;
+
     // ================================================================ generic block frame
 
     /// <summary>Wraps content with margins, borders, padding, background, width/height and alignment.</summary>
@@ -88,6 +124,7 @@ internal static class LayoutEngine
             if (ha == HorizontalAlignment.CENTER) boxX += (boxAvail - boxW) / 2;
             else if (ha == HorizontalAlignment.RIGHT) boxX += boxAvail - boxW;
         }
+        if (c.Probe != null && boxX + boxW > x + avail + 0.01f) c.Probe.Record(boxX + boxW);
         float innerX = boxX + wl + pl, innerW = Math.Max(1, boxW - wl - pl - pr - wr);
         var inner = content(innerX, innerW);
 
@@ -319,6 +356,9 @@ internal static class LayoutEngine
         public string Text = "";
         public float Width;
         public bool Space, Newline;
+        /// <summary>No break opportunity before this atom: it continues the previous atom's word in another run (CSS: line
+        /// breaking ignores inline box boundaries, "PREMIUM&lt;sup&gt;PAYOR&lt;/sup&gt;" is one word).</summary>
+        public bool Glued;
         public float YOff;     // images: bottom of the margin box relative to the baseline (vertical-align)
     }
 
@@ -335,35 +375,60 @@ internal static class LayoutEngine
     internal static List<Atom> Tokenize(List<Run> runs)
     {
         var atoms = new List<Atom>();
+        bool open = false; // the previous run ended inside a word: no break opportunity before the next one
         foreach (var r in runs)
         {
-            if (r.Img != null || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.Measure(r.Text) }); continue; }
+            if (r.Img != null || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.Measure(r.Text) }); open = false; continue; }
+            if (r.Text.Length == 0) continue;
             var word = new System.Text.StringBuilder();
+            bool glue = open;
             void Flush()
             {
                 if (word.Length == 0) return;
                 var s = word.ToString();
-                atoms.Add(new Atom { R = r, Text = s, Width = r.Measure(s) });
+                atoms.Add(new Atom { R = r, Text = s, Width = r.Measure(s), Glued = glue });
+                glue = false;
                 word.Clear();
             }
+            void Break() { Flush(); glue = false; }
             var khmerBreaks = TextBreaking.KhmerLineBreaking == KhmerLineBreakMode.SyllableBoundaries
                 ? Kernel.Font.Shaping.KhmerShaper.SyllableBreakOpportunities(r.Text) : null;
             for (int ci = 0; ci < r.Text.Length; ci++)
             {
                 char ch0 = r.Text[ci];
                 char ch = ch0 == '\t' ? ' ' : ch0;
-                if (khmerBreaks != null && khmerBreaks[ci]) Flush();
-                if (ch == '\u200B') { Flush(); atoms.Add(new Atom { R = r, Text = "\u200B", Width = 0, Space = true }); }
-                else if (ch == '\n') { Flush(); atoms.Add(new Atom { R = r, Newline = true }); }
-                else if (ch == ' ') { Flush(); atoms.Add(new Atom { R = r, Text = " ", Width = r.Measure(" "), Space = true }); }
-                else if (IsCjk(ch)) { Flush(); word.Append(ch); Flush(); }
-                else if (ch == '-' || ch == '–' || ch == '/' || ch == '­') { word.Append(ch); Flush(); }
-                else if (ch is ',' or ';' or ')' or ']' or '}' && ci + 1 < r.Text.Length && r.Text[ci + 1] is '(' or '[' or '{') { word.Append(ch); Flush(); }
+                if (khmerBreaks != null && khmerBreaks[ci]) Break();
+                if (ch == '\u200B') { Break(); atoms.Add(new Atom { R = r, Text = "\u200B", Width = 0, Space = true }); }
+                else if (ch == '\n') { Break(); atoms.Add(new Atom { R = r, Newline = true }); }
+                else if (ch == ' ') { Break(); atoms.Add(new Atom { R = r, Text = " ", Width = r.Measure(" "), Space = true }); }
+                else if (IsCjk(ch)) { Break(); word.Append(ch); Break(); }
+                // UAX #14 (LB25, as in browsers): no break between '-' or '/' and a following digit ("17/07/2036", "-5")
+                else if (ch is '-' or '/' && ci + 1 < r.Text.Length && char.IsDigit(r.Text[ci + 1])) word.Append(ch);
+                else if (ch == '-' || ch == '–' || ch == '/' || ch == '­') { word.Append(ch); Break(); }
+                else if (ch is ',' or ';' or ')' or ']' or '}' && ci + 1 < r.Text.Length && r.Text[ci + 1] is '(' or '[' or '{') { word.Append(ch); Break(); }
                 else word.Append(ch);
             }
+            open = word.Length > 0;
             Flush();
         }
         return atoms;
+    }
+
+    /// <summary>An image that shrinks with its container: auto-scaled, or sized in percent in HTML.</summary>
+    private static bool Compressible(Image img) =>
+        img.AutoScaleW || img.CssCompressible == true || img.GetOwnProperty(Property.WIDTH) is UnitValue u && u.IsPercentValue();
+
+    /// <summary>Widest unbreakable unit of text: an atom together with the atoms glued to it.</summary>
+    private static float WidestWord(List<Atom> atoms)
+    {
+        float best = 0, cur = 0;
+        foreach (var a in atoms)
+        {
+            if (a.Space || a.Newline || a.R.IsTab) { cur = 0; continue; }
+            cur = a.Glued ? cur + a.Width : a.Width;
+            best = Math.Max(best, cur);
+        }
+        return best;
     }
 
     /// <summary>Rounds a length (in points) to whole CSS pixels, as browsers do with font metrics.</summary>
@@ -371,8 +436,10 @@ internal static class LayoutEngine
     private static float FloorPx(float pt) => MathF.Floor(pt / 0.75f + 0.001f) * 0.75f;
     /// <summary>A length in points truncated to Blink's LayoutUnit precision (1/64 CSS px).</summary>
     private static float LayoutUnit(float pt) => MathF.Floor(pt / 0.75f * 64 + 0.001f) / 64 * 0.75f;
+    private static float CeilLayoutUnit(float pt) => MathF.Ceiling(pt / 0.75f * 64 - 0.001f) / 64 * 0.75f;
 
-    internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun)
+    /// <param name="overflowRoom">how far a word longer than the line may stick out of it (HTML) before it is split</param>
+    internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun, float overflowRoom = 0)
     {
         var lines = new List<Line>();
         var line = new Line { Indent = firstIndent };
@@ -387,9 +454,9 @@ internal static class LayoutEngine
             avail = width;
         }
 
-        foreach (var a0 in atoms)
+        for (int i = 0; i < atoms.Count; i++)
         {
-            var a = a0;
+            var a = atoms[i];
             if (a.Newline)
             {
                 if (line.Atoms.Count == 0) line.Atoms.Add(new Atom { R = a.R, Text = "", Width = 0 });
@@ -404,14 +471,16 @@ internal static class LayoutEngine
                 if (next > avail) { Finish(false); continue; }
             }
             if (a.Space && line.Atoms.Count == 0 && lines.Count > 0 && !lines[^1].HardBreak) continue; // no leading spaces after a soft wrap
-            if (line.Width + a.Width <= avail + 0.001f || a.Space)
-            {
-                line.Atoms.Add(a); line.Width += a.Width;
-                continue;
-            }
+            // a word that continues in the next runs (inline boxes) without a break opportunity moves as one unit
+            int last = i;
+            float gw = a.Width;
+            if (!a.Space) while (last + 1 < atoms.Count && atoms[last + 1].Glued) gw += atoms[++last].Width;
+            void AddGroup() { for (int k = i; k <= last; k++) { line.Atoms.Add(atoms[k]); line.Width += atoms[k].Width; } i = last; }
+            if (line.Width + gw <= avail + 0.001f || a.Space) { AddGroup(); continue; }
             if (line.Atoms.Any(x => !x.Space)) Finish(false);
-            if (a.Width <= avail + 0.001f) { line.Atoms.Add(a); line.Width += a.Width; continue; }
-            // word longer than a whole line: split by characters
+            if (gw <= avail + overflowRoom + 0.001f) { AddGroup(); continue; }
+            // a word longer than the whole line: its pieces in different runs may break apart, then it splits by characters
+            if (last > i && a.Width <= avail + overflowRoom + 0.001f) { line.Atoms.Add(a); line.Width += a.Width; continue; }
             if (a.R.Img != null) { line.Atoms.Add(a); line.Width += a.Width; Finish(false); continue; }
             var sb = new System.Text.StringBuilder();
             var elements = System.Globalization.StringInfo.GetTextElementEnumerator(a.Text);
@@ -511,7 +580,15 @@ internal static class LayoutEngine
             var runs = BuildRuns(p, c, iw);
             var defaultRun = MakeRun(c, "");
             var lead = c.Get(Property.LEADING) as Leading ?? new Leading(Leading.MULTIPLIED, 1.35f);
-            var lines = BreakLines(Tokenize(runs), iw, c.OwnF(Property.FIRST_LINE_INDENT), p.TabWidth, lead, defaultRun.Size, defaultRun);
+            var atoms = Tokenize(runs);
+            if (c.Probe != null)
+            {
+                // a word longer than the line overflows it in a browser (MiniPdf splits it)
+                float widest = WidestWord(atoms);
+                if (widest > iw + 0.01f) c.Probe.Record(ix + widest);
+            }
+            float room = c.OverflowLimit is float lim ? Math.Max(0, lim - (ix + iw)) : 0;
+            var lines = BreakLines(atoms, iw, c.OwnF(Property.FIRST_LINE_INDENT), p.TabWidth, lead, defaultRun.Size, defaultRun, room);
             var align = c.Get(Property.TEXT_ALIGNMENT) is TextAlignment ta ? ta : TextAlignment.LEFT;
             var rows = new List<LItem>();
             int orphans = (c.Get(Property.ORPHANS_CONTROL) as ParagraphOrphansControl)?.GetMinOrphans() ?? 1;
@@ -545,8 +622,8 @@ internal static class LayoutEngine
         float startX = x + line.Indent;
         float extraPerSpace = 0;
         bool justify = (align == TextAlignment.JUSTIFIED && !line.IsLast && !line.HardBreak) || align == TextAlignment.JUSTIFIED_ALL;
-        if (align == TextAlignment.CENTER) startX += free / 2;
-        else if (align == TextAlignment.RIGHT) startX += free;
+        if (align == TextAlignment.CENTER) startX += Math.Max(0, free) / 2; // an overflowing line stays start-aligned (CSS)
+        else if (align == TextAlignment.RIGHT) startX += Math.Max(0, free);
         else if (justify && free > 0)
         {
             int spaces = line.Atoms.Count(a => a.Space);
@@ -627,23 +704,78 @@ internal static class LayoutEngine
     }
 
     /// <summary>Width of the paragraph's text without wrapping (longest hard line).</summary>
-    internal static float UnwrappedWidth(Paragraph p, Ctx c)
-    {
-        var runs = BuildRuns(p, c, 100000);
-        float best = 0, cur = 0;
-        foreach (var a in Tokenize(runs))
-        {
-            if (a.Newline) { best = Math.Max(best, cur); cur = 0; continue; }
-            cur += a.R.IsTab ? p.TabWidth : a.Width;
-        }
-        return Math.Max(best, cur);
-    }
+    internal static float UnwrappedWidth(Paragraph p, Ctx c) => TextWidths(p, c).max;
 
     /// <summary>Widest unbreakable word (minimum content width).</summary>
-    internal static float MinWordWidth(Paragraph p, Ctx c)
+    internal static float MinWordWidth(Paragraph p, Ctx c) => TextWidths(p, c).min;
+
+    /// <summary>Widest unbreakable word and longest hard line of the paragraph's text.</summary>
+    private static (float min, float max) TextWidths(Paragraph p, Ctx c)
     {
         var runs = BuildRuns(p, c, 100000);
-        return Tokenize(runs).Where(a => !a.Space && !a.Newline).Select(a => a.Width).DefaultIfEmpty(0).Max();
+        var atoms = Tokenize(runs);
+        float best = 0, cur = 0;
+        foreach (var a in atoms)
+        {
+            if (a.Newline) { best = Math.Max(best, cur); cur = 0; continue; }
+            // an image sized in percent counts with its auto size here and not at all for the min-content width
+            if (a.R.Img is { } im && Compressible(im)) { cur += a.Width - a.R.ImgW + im.GetImageScaledWidth(); a.Width = 0; continue; }
+            cur += a.R.IsTab ? p.TabWidth : a.Width;
+        }
+        return (WidestWord(atoms), Math.Max(best, cur));
+    }
+
+    /// <summary>
+    /// Min-content and max-content contribution of a block to its container (CSS Sizing 3, as used by table cells):
+    /// its margin box at the narrowest width at which nothing overflows and at the width at which nothing wraps.
+    /// </summary>
+    internal static (float min, float max) Intrinsic(IElement el, Ctx c)
+    {
+        float BorderW(Property p) => (c.Own(p) as Border)?.GetWidth() ?? 0;
+        float margins = c.OwnF(Property.MARGIN_LEFT) + c.OwnF(Property.MARGIN_RIGHT);
+        float frame = c.OwnF(Property.PADDING_LEFT) + c.OwnF(Property.PADDING_RIGHT) + BorderW(Property.BORDER_LEFT) + BorderW(Property.BORDER_RIGHT);
+        switch (el)
+        {
+            case AreaBreak:
+                return (0, 0);
+            case Image img:
+            {
+                bool scalable = Compressible(img) || img.AutoScaleH;
+                float w = scalable ? img.GetImageScaledWidth() : ImageSize(img, float.MaxValue, 700).w;
+                // HTML: an image is as wide as its CSS size unless that is a percentage (CSS Sizing "compressible");
+                // otherwise MiniPdf shrinks images that do not fit (down to 30pt in a table cell)
+                float wmin = scalable ? 0 : img.CssCompressible == false ? w : Math.Min(w, 30);
+                return (wmin + frame + margins, w + frame + margins);
+            }
+            case Table t:
+            {
+                var (mi, ma) = TableIntrinsic(t, c);
+                return (mi + margins, ma + margins);
+            }
+        }
+        if (c.Own(Property.WIDTH) is UnitValue own && own.IsPointValue()) return (own.GetValue() + margins, own.GetValue() + margins);
+        float min = 0, max = 0;
+        switch (el)
+        {
+            case Paragraph p:
+                (min, max) = TextWidths(p, c);
+                max += Math.Max(0, c.OwnF(Property.FIRST_LINE_INDENT));
+                break;
+            case List l:
+            {
+                var (items, _, indent) = ListSymbols(l, c);
+                foreach (var it in items) { var (mi, ma) = Intrinsic(it, c.Child(it)); min = Math.Max(min, mi); max = Math.Max(max, ma); }
+                min += indent; max += indent;
+                break;
+            }
+            case Div d:
+                foreach (var ch in d.Children) { var (mi, ma) = Intrinsic(ch, c.Child(ch)); min = Math.Max(min, mi); max = Math.Max(max, ma); }
+                break;
+            case Cell cell:
+                foreach (var ch in cell.Children) { var (mi, ma) = Intrinsic(ch, c.Child(ch)); min = Math.Max(min, mi); max = Math.Max(max, ma); }
+                break;
+        }
+        return (min + frame + margins, max + frame + margins);
     }
 
     // ================================================================ images & separators
@@ -682,6 +814,11 @@ internal static class LayoutEngine
         return Frame(c, x, width, (ix, iw) =>
         {
             var (w, h) = ImageSize(img, iw, 700);
+            if (c.Probe != null && !Compressible(img) && !img.AutoScaleH)
+            {
+                float natural = ImageSize(img, float.MaxValue, 700).w; // MiniPdf shrinks it, a browser lets it overflow
+                if (natural > iw + 0.01f) c.Probe.Record(ix + natural);
+            }
             double angle = img.GetOwnProperty(Property.ROTATION_ANGLE) is double a ? a : 0;
             float bw = w, bh = h;
             if (angle != 0)
@@ -731,33 +868,40 @@ internal static class LayoutEngine
 
     // ================================================================ lists
 
+    /// <summary>The list's items, their marker runs and the indent of the item content.</summary>
+    private static (List<ListItem> items, List<Run> symRuns, float indent) ListSymbols(List list, Ctx c)
+    {
+        var items = list.Children.OfType<ListItem>().ToList();
+        var symbols = new List<(string text, Ctx ctx)>();
+        int n = list.StartIndex;
+        foreach (var it in items)
+        {
+            var ic = c.Child(it);
+            object sym = it.Symbol ?? list.Symbol;
+            string text = sym switch
+            {
+                ListNumberingType t => list.PreSymbol + List.Number(t, n) + list.PostSymbol,
+                Text tx => tx.GetText(),
+                string s => s,
+                _ => "•"
+            };
+            symbols.Add((text, sym is Text st ? ic.Child(st) : ic));
+            n++;
+        }
+        var symRuns = symbols.Select(s => SplitByFontCoverage(MakeRun(s.ctx, s.text), s.ctx).First()).ToList();
+        // a symbol the font cannot show (e.g. a bullet in a Khmer font) uses the first fallback font that can
+        foreach (var r in symRuns)
+            if (r.Text.Length > 0 && !r.Font.ContainsGlyph(r.Text[0]) && c.Get(Property.FONT_FALLBACK) is PdfFont[] fb)
+                r.Font = fb.FirstOrDefault(f => f.ContainsGlyph(r.Text[0])) ?? r.Font;
+        float indent = list.SymbolIndent ?? (symRuns.Count == 0 ? 12 : symRuns.Max(r => r.Measure(r.Text)) + 6);
+        return (items, symRuns, indent);
+    }
+
     private static List<LItem> LayoutList(List list, Ctx c, float x, float width)
     {
         return Frame(c, x, width, (ix, iw) =>
         {
-            var items = list.Children.OfType<ListItem>().ToList();
-            var symbols = new List<(string text, Ctx ctx)>();
-            int n = list.StartIndex;
-            foreach (var it in items)
-            {
-                var ic = c.Child(it);
-                object sym = it.Symbol ?? list.Symbol;
-                string text = sym switch
-                {
-                    ListNumberingType t => list.PreSymbol + List.Number(t, n) + list.PostSymbol,
-                    Text tx => tx.GetText(),
-                    string s => s,
-                    _ => "•"
-                };
-                symbols.Add((text, sym is Text st ? ic.Child(st) : ic));
-                n++;
-            }
-            var symRuns = symbols.Select(s => SplitByFontCoverage(MakeRun(s.ctx, s.text), s.ctx).First()).ToList();
-            // a symbol the font cannot show (e.g. a bullet in a Khmer font) uses the first fallback font that can
-            foreach (var r in symRuns)
-                if (r.Text.Length > 0 && !r.Font.ContainsGlyph(r.Text[0]) && c.Get(Property.FONT_FALLBACK) is PdfFont[] fb)
-                    r.Font = fb.FirstOrDefault(f => f.ContainsGlyph(r.Text[0])) ?? r.Font;
-            float indent = list.SymbolIndent ?? (symRuns.Count == 0 ? 12 : symRuns.Max(r => r.Measure(r.Text)) + 6);
+            var (items, symRuns, indent) = ListSymbols(list, c);
             var result = new List<LItem>();
             for (int i = 0; i < items.Count; i++)
             {
@@ -882,38 +1026,79 @@ internal static class LayoutEngine
         return res;
     }
 
+    /// <summary>Border model, spacing, collapsed outer half borders and per-cell border insets of a table.</summary>
+    private sealed class TableGeometry
+    {
+        public bool Separate;
+        public float Hs, Vs, OuterT, OuterB, OuterL, OuterR;
+        /// <summary>Width inside the table box that belongs to no column (border spacing or the outer half borders).</summary>
+        public float Reserved;
+        public Dictionary<Cell, (float T, float R, float B, float L)> Insets = null!;
+    }
+
+    private static TableGeometry Geometry(Table t, Ctx c)
+    {
+        int n = t.NumColumns;
+        var g = new TableGeometry { Separate = c.Own(Property.BORDER_COLLAPSE) is BorderCollapsePropertyValue.SEPARATE };
+        if (g.Separate) { g.Hs = c.OwnF(Property.HORIZONTAL_BORDER_SPACING); g.Vs = c.OwnF(Property.VERTICAL_BORDER_SPACING); }
+        else
+        {
+            // collapsed borders: the outer halves of the edge cells' borders lie inside the table box (CSS, iText)
+            var sections = new[] { t.Header, t.Body, t.Footer }.Where(s => s.Count > 0).ToList();
+            float Half(Cell cell, Property p) => ((c.Child(cell).Own(p) as Border)?.GetWidth() ?? 0) / 2;
+            foreach (var cell in sections.SelectMany(s => s))
+            {
+                if (cell.Col == 0) g.OuterL = Math.Max(g.OuterL, Half(cell, Property.BORDER_LEFT));
+                if (cell.Col + t.EffectiveColspan[cell] >= n) g.OuterR = Math.Max(g.OuterR, Half(cell, Property.BORDER_RIGHT));
+            }
+            if (sections.Count > 0)
+            {
+                foreach (var cell in sections[0].Where(cl => cl.Row == 0)) g.OuterT = Math.Max(g.OuterT, Half(cell, Property.BORDER_TOP));
+                var lastSec = sections[^1];
+                int lastRow = lastSec.Max(cl => cl.Row + cl.GetRowspan());
+                foreach (var cell in lastSec.Where(cl => cl.Row + cl.GetRowspan() >= lastRow)) g.OuterB = Math.Max(g.OuterB, Half(cell, Property.BORDER_BOTTOM));
+            }
+        }
+        // in the separate model (HTML) the table width is its border box
+        g.Reserved = g.Separate ? g.Hs * (n + 1) : g.OuterL + g.OuterR;
+        g.Insets = BorderInsets(t, c, g.Separate);
+        return g;
+    }
+
+    /// <summary>Min-content and max-content width of a table's border box (automatic layout), or its fixed width.</summary>
+    private static (float min, float max) TableIntrinsic(Table t, Ctx c)
+    {
+        var g = Geometry(t, c);
+        float extra = g.Reserved + FrameExtra(c);
+        float? fixedW = c.Own(Property.WIDTH) is UnitValue uw && uw.IsPointValue() ? uw.GetValue() : null;
+        if (t.ColumnWidths != null)
+        {
+            float w = fixedW ?? t.ColumnWidths.Where(u => u.IsPointValue()).Sum(u => u.GetValue()) + extra;
+            return (w, w);
+        }
+        var (min, max) = ColumnMinMax(t, c, g.Separate, g.Insets);
+        float mi = min.Sum() + extra, ma = max.Sum() + extra;
+        if (fixedW is float fw) { fw = Math.Max(fw, mi); return (fw, fw); }
+        return (mi, ma);
+    }
+
     private static List<LItem> LayoutTable(Table t, Ctx c, float x, float width)
     {
         float ml = c.OwnF(Property.MARGIN_LEFT), mr = c.OwnF(Property.MARGIN_RIGHT);
         float avail = Math.Max(1, width - ml - mr);
         int n = t.NumColumns;
-        bool separate = c.Own(Property.BORDER_COLLAPSE) is BorderCollapsePropertyValue.SEPARATE;
-        float hs = separate ? c.OwnF(Property.HORIZONTAL_BORDER_SPACING) : 0, vs = separate ? c.OwnF(Property.VERTICAL_BORDER_SPACING) : 0;
-        // collapsed borders: the outer halves of the edge cells' borders lie inside the table box (CSS, iText)
-        float outerT = 0, outerB = 0, outerL = 0, outerR = 0;
-        if (!separate)
-        {
-            var sections = new[] { t.Header, t.Body, t.Footer }.Where(s => s.Count > 0).ToList();
-            float Half(Cell cell, Property p) => ((c.Child(cell).Own(p) as Border)?.GetWidth() ?? 0) / 2;
-            foreach (var cell in sections.SelectMany(s => s))
-            {
-                if (cell.Col == 0) outerL = Math.Max(outerL, Half(cell, Property.BORDER_LEFT));
-                if (cell.Col + t.EffectiveColspan[cell] >= n) outerR = Math.Max(outerR, Half(cell, Property.BORDER_RIGHT));
-            }
-            if (sections.Count > 0)
-            {
-                foreach (var cell in sections[0].Where(cl => cl.Row == 0)) outerT = Math.Max(outerT, Half(cell, Property.BORDER_TOP));
-                var lastSec = sections[^1];
-                int lastRow = lastSec.Max(cl => cl.Row + cl.GetRowspan());
-                foreach (var cell in lastSec.Where(cl => cl.Row + cl.GetRowspan() >= lastRow)) outerB = Math.Max(outerB, Half(cell, Property.BORDER_BOTTOM));
-            }
-        }
-        // space inside the table box that belongs to no column; in the separate model (HTML) the table width is its border box
-        float reserved = separate ? hs * (n + 1) : outerL + outerR;
+        var g = Geometry(t, c);
+        bool separate = g.Separate;
+        float hs = g.Hs, vs = g.Vs, outerT = g.OuterT, outerB = g.OuterB, outerL = g.OuterL;
+        float reserved = g.Reserved;
         float inset = reserved + (separate ? FrameExtra(c) : 0);
-        var insets = BorderInsets(t, c, separate);
-        var widths = ResolveColumns(t, c, avail, inset, separate, insets);
+        var insets = g.Insets;
+        // HTML: a table at its min-content width may overflow its container up to the page edge instead of being squeezed
+        float room = c.OverflowLimit is float lim ? Math.Max(avail, lim - (x + ml)) : avail;
+        var widths = ResolveColumns(t, c, avail, room, inset, separate, insets, out float minSum);
         float colsW = widths.Sum();
+        // a browser never makes a table narrower than its min-content width: it overflows its container instead
+        if (c.Probe != null && minSum > colsW + 0.01f) c.Probe.Record(x + ml + minSum + reserved + FrameExtra(c));
         return Frame(c, x, width, (ix, iw) =>
         {
             float scale = colsW > 0 ? Math.Max(0, iw - reserved) / colsW : 1;
@@ -946,12 +1131,15 @@ internal static class LayoutEngine
         ((c.Own(Property.BORDER_LEFT) as Border)?.GetWidth() ?? 0) + ((c.Own(Property.BORDER_RIGHT) as Border)?.GetWidth() ?? 0);
 
     /// <param name="inset">width inside the table box that is not available to columns (border spacing, outer half borders, ...)</param>
-    private static float[] ResolveColumns(Table t, Ctx c, float avail, float inset, bool separate, Dictionary<Cell, (float T, float R, float B, float L)> insets)
+    /// <param name="minSum">sum of the columns' min-content widths (automatic layout), 0 for fixed column widths</param>
+    /// <param name="room">width the table may take at most (≥ <paramref name="avail"/>) before its columns are squeezed below min-content</param>
+    private static float[] ResolveColumns(Table t, Ctx c, float avail, float room, float inset, bool separate, Dictionary<Cell, (float T, float R, float B, float L)> insets, out float minSum)
     {
         int n = t.NumColumns;
+        minSum = 0;
         float? tableW = c.Own(Property.WIDTH) is UnitValue uw ? Math.Max(1, Math.Min(uw.Resolve(avail), avail * 4) - inset) : null;
         avail = Math.Max(1, avail - inset);
-        float spanGap = separate ? c.OwnF(Property.HORIZONTAL_BORDER_SPACING) : 0;
+        room = Math.Max(avail, room - inset);
         if (t.ColumnWidths != null)
         {
             bool anyPercent = t.ColumnWidths.Any(u => u.IsPercentValue());
@@ -969,60 +1157,10 @@ internal static class LayoutEngine
             return w;
         }
         // automatic layout from content
-        var min = new float[n]; var max = new float[n];
-        foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
-        {
-            if (t.EffectiveColspan[cell] != 1) continue;
-            var cc = c.Child(cell);
-            var bi = insets[cell];
-            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + bi.L + bi.R;
-            float cmax = 0, cmin = 0;
-            foreach (var ch in cell.Children)
-            {
-                var chc = cc.Child(ch);
-                float extra = chc.OwnF(Property.MARGIN_LEFT) + chc.OwnF(Property.MARGIN_RIGHT) + chc.OwnF(Property.PADDING_LEFT) + chc.OwnF(Property.PADDING_RIGHT);
-                switch (ch)
-                {
-                    case Paragraph p:
-                        cmax = Math.Max(cmax, UnwrappedWidth(p, chc) + extra);
-                        cmin = Math.Max(cmin, MinWordWidth(p, chc) + extra);
-                        break;
-                    case Image img:
-                        cmax = Math.Max(cmax, img.GetImageScaledWidth()); cmin = Math.Max(cmin, Math.Min(img.GetImageScaledWidth(), 30));
-                        break;
-                    default:
-                        cmax = Math.Max(cmax, avail / n); cmin = Math.Max(cmin, 20);
-                        break;
-                }
-            }
-            max[cell.Col] = Math.Max(max[cell.Col], cmax + pad + 0.5f);
-            min[cell.Col] = Math.Max(min[cell.Col], cmin + pad + 0.5f);
-        }
-        for (int i = 0; i < n; i++) { if (max[i] <= 0) max[i] = 20; if (min[i] <= 0) min[i] = Math.Min(20, max[i]); }
-        // cells spanning several columns: grow the spanned columns when they are too narrow
-        foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
-        {
-            int span = t.EffectiveColspan[cell];
-            if (span <= 1) continue;
-            var cc = c.Child(cell);
-            var bi = insets[cell];
-            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + bi.L + bi.R;
-            float cmax = 0, cmin = 0;
-            foreach (var ch in cell.Children.OfType<Paragraph>())
-            {
-                var chc = cc.Child(ch);
-                cmax = Math.Max(cmax, UnwrappedWidth(ch, chc)); cmin = Math.Max(cmin, MinWordWidth(ch, chc));
-            }
-            float gaps = (span - 1) * spanGap; // spacing between the spanned columns belongs to the cell
-            cmax += pad + 0.5f - gaps; cmin += pad + 0.5f - gaps;
-            int from = cell.Col, to = Math.Min(n, cell.Col + span);
-            float smax = 0, smin = 0;
-            for (int k = from; k < to; k++) { smax += max[k]; smin += min[k]; }
-            if (cmax > smax) for (int k = from; k < to; k++) max[k] += (cmax - smax) * (smax > 0 ? max[k] / smax : 1f / span);
-            if (cmin > smin) for (int k = from; k < to; k++) min[k] += (cmin - smin) * (smin > 0 ? min[k] / smin : 1f / span);
-        }
+        var (min, max) = ColumnMinMax(t, c, separate, insets);
+        minSum = min.Sum();
         if (t.ColumnHints is { } hints && hints.Length == n && hints.Any(h => h.pt != null || h.pct != null))
-            return DistributeWithHints(hints, min, max, tableW, t.UseAllWidth, avail);
+            return DistributeWithHints(hints, min, max, tableW, t.UseAllWidth, avail, room);
         float target = tableW ?? (t.UseAllWidth ? avail : Math.Min(avail, max.Sum()));
         float sumMax = max.Sum(), sumMin = min.Sum();
         var res = new float[n];
@@ -1035,8 +1173,62 @@ internal static class LayoutEngine
             float flex = sumMax - sumMin;
             for (int i = 0; i < n; i++) res[i] = min[i] + (target - sumMin) * (flex > 0 ? (max[i] - min[i]) / flex : 1f / n);
         }
-        else for (int i = 0; i < n; i++) res[i] = target * min[i] / sumMin;
+        else
+        {
+            // a table is never narrower than the min-content widths of its columns (CSS); it only shrinks to fit the page
+            float f = sumMin > room ? room / sumMin : 1;
+            for (int i = 0; i < n; i++) res[i] = min[i] * f;
+        }
         return res;
+    }
+
+    /// <summary>
+    /// Min-content and max-content width of every column (CSS 2.1 17.5.2.2, Blink): the widest cell contribution of the
+    /// column (content + padding + reserved borders, rounded up to LayoutUnits); cells spanning several columns widen the
+    /// spanned columns when those are too narrow for them.
+    /// </summary>
+    private static (float[] min, float[] max) ColumnMinMax(Table t, Ctx c, bool separate, Dictionary<Cell, (float T, float R, float B, float L)> insets)
+    {
+        int n = t.NumColumns;
+        float spanGap = separate ? c.OwnF(Property.HORIZONTAL_BORDER_SPACING) : 0;
+        var min = new float[n]; var max = new float[n];
+        (float min, float max, float pad) CellWidths(Cell cell)
+        {
+            var cc = c.Child(cell);
+            var bi = insets[cell];
+            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + bi.L + bi.R;
+            float cmin = 0, cmax = 0;
+            foreach (var ch in cell.Children)
+            {
+                var (mi, ma) = Intrinsic(ch, cc.Child(ch));
+                cmin = Math.Max(cmin, mi); cmax = Math.Max(cmax, ma);
+            }
+            return (cmin, cmax, pad);
+        }
+        foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
+        {
+            if (t.EffectiveColspan[cell] != 1) continue;
+            var (cmin, cmax, pad) = CellWidths(cell);
+            // content widths round up to Blink's LayoutUnit (1/64 px) so that the text fits exactly
+            max[cell.Col] = Math.Max(max[cell.Col], CeilLayoutUnit(cmax + pad));
+            min[cell.Col] = Math.Max(min[cell.Col], CeilLayoutUnit(cmin + pad));
+        }
+        for (int i = 0; i < n; i++) { if (max[i] <= 0) max[i] = 20; if (min[i] <= 0) min[i] = Math.Min(20, max[i]); }
+        // cells spanning several columns: grow the spanned columns when they are too narrow
+        foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
+        {
+            int span = t.EffectiveColspan[cell];
+            if (span <= 1) continue;
+            var (cmin, cmax, pad) = CellWidths(cell);
+            float gaps = (span - 1) * spanGap; // spacing between the spanned columns belongs to the cell
+            cmax = CeilLayoutUnit(cmax + pad) - gaps; cmin = CeilLayoutUnit(cmin + pad) - gaps;
+            int from = cell.Col, to = Math.Min(n, cell.Col + span);
+            float smax = 0, smin = 0;
+            for (int k = from; k < to; k++) { smax += max[k]; smin += min[k]; }
+            if (cmax > smax) for (int k = from; k < to; k++) max[k] += (cmax - smax) * (smax > 0 ? max[k] / smax : 1f / span);
+            if (cmin > smin) for (int k = from; k < to; k++) min[k] += (cmin - smin) * (smin > 0 ? min[k] / smin : 1f / span);
+        }
+        return (min, max);
     }
 
     /// <summary>
@@ -1045,15 +1237,17 @@ internal static class LayoutEngine
     /// auto columns up to their max-content width; what is left goes to auto columns (else fixed, else percent ones).
     /// When the hints do not fit, auto, then fixed, then percent columns shrink back towards their minimum.
     /// </summary>
-    internal static float[] DistributeWithHints((float? pt, float? pct)[] hints, float[] min, float[] max, float? tableW, bool useAll, float avail)
+    internal static float[] DistributeWithHints((float? pt, float? pct)[] hints, float[] min, float[] max, float? tableW, bool useAll, float avail, float? room = null)
     {
         int n = min.Length;
         bool IsPct(int i) => hints[i].pct != null;
         bool IsFixed(int i) => hints[i].pct == null && hints[i].pt != null;
         bool IsAuto(int i) => hints[i].pct == null && hints[i].pt == null;
-        float pctSum = Enumerable.Range(0, n).Where(IsPct).Sum(i => hints[i].pct!.Value);
-        float pctScale = pctSum > 100 ? 100 / pctSum : 1;
-        float Pct(int i) => hints[i].pct!.Value * pctScale;
+        // percentages add up to at most 100%: the columns after that lose the excess (Chrome)
+        var pcts = new float[n];
+        float pctSum = 0;
+        for (int i = 0; i < n; i++) if (IsPct(i)) { pcts[i] = Math.Clamp(hints[i].pct!.Value, 0, 100 - pctSum); pctSum += pcts[i]; }
+        float Pct(int i) => pcts[i];
         var effMax = new float[n];
         for (int i = 0; i < n; i++) effMax[i] = IsFixed(i) ? Math.Max(min[i], hints[i].pt!.Value) : Math.Max(min[i], max[i]);
 
@@ -1066,7 +1260,7 @@ internal static class LayoutEngine
             float want = effMax.Sum();
             float nonPct = Enumerable.Range(0, n).Where(i => !IsPct(i)).Sum(i => effMax[i]);
             for (int i = 0; i < n; i++) if (IsPct(i) && Pct(i) > 0) want = Math.Max(want, effMax[i] * 100 / Pct(i));
-            if (pctSum > 0 && pctSum * pctScale < 100) want = Math.Max(want, nonPct * 100 / (100 - pctSum * pctScale));
+            if (pctSum > 0 && pctSum < 100) want = Math.Max(want, nonPct * 100 / (100 - pctSum));
             else if (pctSum > 0 && nonPct > 0) want = avail;
             W = Math.Min(avail, want);
         }
@@ -1114,8 +1308,8 @@ internal static class LayoutEngine
                 available += take;
             }
         }
-        float total = calc.Sum();
-        if (total > avail && total > 0) for (int i = 0; i < n; i++) calc[i] *= avail / total; // never wider than the page
+        float total = calc.Sum(), limit = Math.Max(avail, room ?? avail);
+        if (total > limit && total > 0) for (int i = 0; i < n; i++) calc[i] *= limit / total; // never wider than the page
         return calc;
     }
 

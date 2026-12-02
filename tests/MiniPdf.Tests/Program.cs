@@ -284,6 +284,153 @@ Test("table column distribution with hints honours minimum widths", () =>
     Assert(wide[0] > 2000 * 0.44, $"percent column got {wide[0]}");
 });
 
+// widths (CSS px) of the first four columns of a 5-column table, measured between the labels of its first row
+float[] ColWidths(string id, string[] firstRow, string tableStyle = "", string cols = "", Dictionary<int, string>? col1Later = null)
+{
+    var rows = new[]
+    {
+        new[] { "Benefit Payout 3 (Three) Years after Maturity Date", "EDU2", "Typhon Haregewoin", "17/07/2036", "250,000.00" },
+        new[] { "Guaranteed Education Benefit", "", "", "17/07/2036", "Up to 50,000.00" },
+        new[] { "For Total Disability or Third-Degree Burns due to accident", "EAD2", "Typhon Haregewoin", "", "5,000.00 / year" },
+        new[] { "Death Benefit", "", "", "17/07/2036", "50,000.00" },
+    };
+    // (the doctype matters for the Chrome reference values: without it Chrome lays tables out in quirks mode)
+    var sb = new System.Text.StringBuilder("<!DOCTYPE html><style>body{font-family:Arial;font-size:10px;margin:0} table{width:100%;border-collapse:collapse} " +
+                                           "td{border:1px solid #000;padding:0;text-align:left;vertical-align:top}</style>");
+    sb.Append($"<table style='{tableStyle}'>{cols}<tr>");
+    for (int i = 0; i < 5; i++) sb.Append($"<td {firstRow[i]}>{id}c{i + 1}</td>");
+    sb.Append("</tr>");
+    for (int r = 0; r < rows.Length; r++)
+        sb.Append($"<tr><td {(col1Later != null && col1Later.TryGetValue(r, out var a) ? a : "")}>{rows[r][0]}</td>")
+          .Append(string.Concat(rows[r].Skip(1).Select(c => $"<td>{c}</td>"))).Append("</tr>");
+    sb.Append("</table>");
+    using var d = new PdfDocument(new PdfReader(Html(sb.ToString())));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    var xs = Enumerable.Range(1, 5).Select(i => st.GetChunks().First(c => c.Text.StartsWith($"{id}c{i}")).X / 0.75f).ToArray();
+    return Enumerable.Range(0, 4).Select(i => xs[i + 1] - xs[i]).ToArray();
+}
+void SameAsChrome(string name, float[] got, params float[] chrome)
+{
+    for (int i = 0; i < chrome.Length; i++)
+        Assert(Math.Abs(got[i] - chrome[i]) < 1, $"{name}: column {i + 1} is {got[i]:0.0}px, Chrome {chrome[i]}px");
+}
+string[] Widths(string first, params string[] rest) => new[] { first }.Concat(rest.Select(w => w.Length == 0 ? "" : $"style='width:{w}'")).ToArray();
+
+Test("HTML: column widths like Chrome: the largest percentage of any row or <col> wins, percentages beat fixed widths", () =>
+{
+    // a small width in the first row and a larger one further down (MiniPdf used to take the first and squeeze the column)
+    SameAsChrome("1% then 45%", ColWidths("T41", Widths("style='width:1%'", "6%", "12%", "14%", "22%"), col1Later: new() { [3] = "style='width:45%'" }),
+        326.8f, 43.6f, 87.1f, 101.7f);
+    SameAsChrome("200px then 10%", ColWidths("T44", Widths("style='width:200px'", "6%", "12%", "14%", "22%"), col1Later: new() { [3] = "style='width:10%'" }),
+        112.3f, 67.4f, 134.8f, 157.3f);
+    SameAsChrome("<col> 10%, cell 45%", ColWidths("T45", Widths("style='width:45%'", "6%", "12%", "14%", "22%"), cols: "<col style='width:10%'><col><col><col><col>"),
+        326.8f, 43.6f, 87.1f, 101.7f);
+    SameAsChrome("auto first column", ColWidths("T02", Widths("", "6%", "12%", "14%", "22%")), 330.8f, 43.1f, 86.3f, 100.7f);
+});
+
+Test("HTML: table width rules like Chrome (percentages over 100%, negative widths, borders, fixed layout, min-content)", () =>
+{
+    // percentages are capped at 100% in column order (45+6+12+14+25: the last column gets 23%)
+    SameAsChrome("sum 102%", ColWidths("T04", Widths("style='width:45%'", "6%", "12%", "14%", "25%")), 323.6f, 43.1f, 86.3f, 100.7f);
+    SameAsChrome("100% first", ColWidths("T33", Widths("style='width:100%'", "6%", "12%", "14%", "22%")), 533.7f, 28.8f, 54.4f, 51.1f);
+    // a negative width is invalid CSS: the column is auto
+    SameAsChrome("-45%", ColWidths("T23", Widths("style='width:-45%'", "6%", "12%", "14%", "22%")), 330.8f, 43.1f, 86.3f, 100.7f);
+    // a fixed cell width is the content box: the column adds the (half, collapsed) borders
+    SameAsChrome("px columns", ColWidths("T14", Widths("", "40px", "80px", "80px", "60px")), 455.0f, 41.0f, 81.0f, 81.0f);
+    SameAsChrome("table-layout: fixed", ColWidths("T10", Widths("style='width:45%'", "6%", "12%", "12%", "10%"), tableStyle: "table-layout:fixed"),
+        378.7f, 51.5f, 101.8f, 101.8f);
+    // a table is never narrower than its min-content width; "17/07/2036" does not break after '/' (UAX #14 LB25)
+    SameAsChrome("width:1px", ColWidths("T60", Widths("", "", "", "", ""), tableStyle: "width:1px"), 53.8f, 28.8f, 54.4f, 51.1f);
+});
+
+// a 5-column table whose first row holds the labels {id}c1..{id}c5 and whose second row holds the given cells
+string CellTable(string id, string[] cells, string tableStyle = "width:100%") =>
+    "<!DOCTYPE html><style>body{font-family:Arial;font-size:10px;margin:0} table{border-collapse:collapse} " +
+    "td{border:1px solid #000;padding:0;text-align:left;vertical-align:top}</style>" +
+    $"<table style='{tableStyle}'><tr>" + string.Concat(cells.Select((_, i) => $"<td>{id}c{i + 1}</td>")) + "</tr><tr>" +
+    string.Concat(cells.Select(c => $"<td>{c}</td>")) + "</tr></table>";
+// x (pt, on the final page) where the labels {id}c1..{id}cN start
+float[] LabelXs(byte[] pdf, string id, int n)
+{
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    return Enumerable.Range(1, n).Select(i => st.GetChunks().First(c => c.Text.StartsWith($"{id}c{i}")).X).ToArray();
+}
+void SameXsAsChrome(string name, float[] got, params float[] chrome)
+{
+    for (int i = 0; i < chrome.Length; i++)
+        Assert(Math.Abs(got[i] - chrome[i]) < 1, $"{name}: column {i + 1} starts at {got[i]:0.00}pt, Chrome at {chrome[i]}pt");
+}
+
+Test("HTML: blocks, lists, nested tables and images in cells give columns their CSS min/max-content widths (Chrome)", () =>
+{
+    const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    // (reference values: Chrome print to PDF, A4, default margins)
+    SameXsAsChrome("divs", LabelXs(Html(CellTable("N1", new[] { "<div>Benefit Payout 3 (Three) Years after Maturity Date</div>",
+        "<div style='padding:0 6px'>EDU2</div>", "<div><div>Typhon Haregewoin</div></div>", "<p style='margin:0 4px'>17/07/2036</p>",
+        "<div>Up to 50,000.00 per year</div>" })), "N1", 5), 28.50f, 258.14f, 299.05f, 391.77f, 452.65f);
+    SameXsAsChrome("list", LabelXs(Html(CellTable("N2", new[] { "Guaranteed Education Benefit",
+        "<ul style='margin:0;padding-left:20px'><li>First item text</li><li>Second</li></ul>", "Typhon Haregewoin", "17/07/2036", "250,000.00" })), "N2", 5),
+        28.50f, 206.87f, 313.92f, 432.79f, 500.25f);
+    SameXsAsChrome("nested table", LabelXs(Html(CellTable("N3", new[] { "Death Benefit after maturity",
+        "<table style='border-collapse:collapse'><tr><td>Inner one</td><td>Inner two words</td></tr></table>", "Typhon Haregewoin", "17/07/2036", "250,000.00" })), "N3", 5),
+        28.50f, 181.82f, 327.80f, 440.16f, 503.94f);
+    // a fixed-size image is as wide as it is; one sized in percent adds nothing to min-content and its auto size to max-content
+    SameXsAsChrome("images", LabelXs(Html(CellTable("N4", new[] { "Death Benefit after maturity date and more words here",
+        $"<img src='{png}' style='width:120px;height:10px'>", "Typhon Haregewoin", "17/07/2036", $"<img src='{png}' style='width:100%;height:10px'>" })), "N4", 5),
+        28.50f, 275.61f, 399.04f, 490.79f, 542.87f);
+});
+
+Test("HTML: no line break inside a word that continues in another inline element (PREMIUM<sup>PAYOR</sup>)", () =>
+{
+    var pdf = Html(CellTable("N5", new[] { "Benefit Payout 3 (Three) Years after Maturity Date", "AIA PREMIUM<sup>PAYOR</sup> Rider",
+        "x<b>y</b>z long<i>italic</i>word", "17/07/2036", "250,000.00" }, "width:300px"));
+    SameXsAsChrome("glued words", LabelXs(pdf, "N5", 5), 28.50f, 68.54f, 128.70f, 176.14f, 214.44f);
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    var chunks = st.GetChunks().ToList();
+    // the superscript continues the word on the same line (it is only raised)
+    var premium = chunks.First(c => c.Text.Contains("PREMIUM")); var payor = chunks.First(c => c.Text.Contains("PAYOR"));
+    Assert(Math.Abs(payor.X - premium.EndX) < 0.5 && payor.Y > premium.Y && payor.Y - premium.Y < 6, $"PREMIUM {premium.X}-{premium.EndX} y{premium.Y}, PAYOR {payor.X} y{payor.Y}");
+    Assert(Text(pdf).Contains("longitalicword"), Text(pdf));
+});
+
+Test("HTML: a table wider than the page (min-content) shrinks the page like Chrome instead of splitting words", () =>
+{
+    var tokens = new[] { "Benefit Payout at Maturity Date", "{{BenefitPayoutAtMaturityDateAmountXXXXXXXXXXX}}", "{{InsuredFullNameXXXXXXXXXXXXXXXXXXXXXXX}}",
+        "{{PolicyEffectiveDateXXXXXXXXXXXXXXXXXX}}", "{{RewardPayoutAtMaturityDateAmountXXXXXXXXX}}" };
+    var pdf = Html(CellTable("N6", tokens) + "<p>N6end after the table</p>");
+    // Chrome: the table is laid out at its min-content width (overflowing its container), the page width becomes
+    // floor(right edge of the table) CSS px and is scaled down to the paper
+    SameXsAsChrome("overflowing table", LabelXs(pdf, "N6", 5), 28.29f, 48.18f, 184.44f, 317.08f, 436.93f);
+    var text = Text(pdf);
+    foreach (var t in tokens.Skip(1)) Assert(text.Contains(t), $"{t} was split: {text}");
+    using var r = new PdfDocument(new PdfReader(pdf));
+    Assert(Math.Abs(r.GetFirstPage().GetMediaBox().GetWidth() - PageSize.A4.GetWidth()) < 0.5, "paper stays A4");
+});
+
+Test("HTML: an unterminated /* comment swallows the rest of the stylesheet; th is centred only under the initial text-align", () =>
+{
+    // CSS Syntax 3: a comment without */ runs to the end of the sheet, so the rules after "/* PAGE /" never apply (Chrome)
+    Assert(Text(Html("<style>/* PAGE / p { display: none }</style><p>visible</p>")).Contains("visible"), "rule inside the open comment applied");
+    Assert(!Text(Html("<style>/* PAGE */ p.h { display: none }</style><p class=h>hidden</p><p>shown</p>")).Contains("hidden"), "closed comment");
+    float HeadX(string bodyStyle)
+    {
+        var pdf = Html($"<!DOCTYPE html><body style='margin:0;{bodyStyle}'><table style='width:100%'><tr><th>Head</th></tr><tr><td>cell</td></tr></table></body>");
+        using var d = new PdfDocument(new PdfReader(pdf));
+        var st = new LocationTextExtractionStrategy();
+        PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+        return st.GetChunks().First(c => c.Text.StartsWith("Head")).X;
+    }
+    float centred = HeadX(""), justify = HeadX("text-align:justify"), right = HeadX("text-align:right");
+    Assert(centred > 250 && centred < 300, $"th centred by default: {centred}");
+    Assert(justify < 40, $"th inherits text-align: justify from body: {justify}");
+    Assert(right > 500, $"th inherits text-align: right: {right}");
+});
+
 Test("HTML: content wider than the page is shrunk to fit (like Chrome print)", () =>
 {
     var b = Html("<div style='width:21cm;padding:0 40px'>wide content</div>");

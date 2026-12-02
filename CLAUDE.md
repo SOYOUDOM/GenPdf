@@ -63,6 +63,17 @@ no test framework package. Add new tests there.
   their margin box (negative margins too) and `vertical-align` top/middle/bottom (`Property.VERTICAL_ALIGNMENT` on the image).
   HTML documents paint text baselines on whole CSS px below the page area top (`DrawContext.SnapY`), like Chrome.
   Table rows never split across pages (whole rows move).
+  Auto table layout (Blink): column min/max = widest cell contribution (`Intrinsic()`: CSS min/max-content of any block –
+  paragraph words, nested Div/List/Table, images; percent-sized HTML images count 0 / their auto size), ceiled to LayoutUnits.
+  `Table.ColumnHints` (HTML): every `<col>` and colspan=1 cell with a width contributes; the largest percentage wins and
+  beats fixed widths (fixed = max over cells, content box + padding + border, half borders when collapsed); percentages
+  are capped at 100% in column order; extra width goes to auto, else fixed, else percent columns. `table-layout: fixed`
+  uses `<col>`s, else the first row only. A table is never narrower than its min-content.
+  Line breaking ignores run boundaries: an atom that continues the previous run's word is `Atom.Glued` and moves with it
+  ("PREMIUM<sup>PAYOR</sup>", "code(),"); UAX #14 LB25: no break between '-' or '/' and a digit ("17/07/2036").
+  Overflowing lines are start-aligned (CSS Text). `Ctx.OverflowLimit` (HTML, `Document.CssOverflow`): tables at their
+  min-content and over-long words may overflow their container up to the page area edge (+1px) instead of being squeezed
+  or split; `Ctx.Probe` (`LayoutEngine.MeasureOverflow`) records how far content overflows on a measuring pass.
 - **Fonts/shaping**: `PdfType0Font.GetWidth(string)` and `PdfCanvas.ShowText` shape automatically when text contains Khmer;
   output is a positioned `TJ` wrapped in `/Span <</ActualText ...>> BDC ... EMC`. Shape results are cached per string.
   Khmer line breaking = syllable boundaries (`TextBreaking.KhmerLineBreaking`). Font fallback: `SetFontFallback(...)` (inherited).
@@ -75,10 +86,19 @@ no test framework package. Add new tests there.
   index of the OS font folders, .ttc via `PdfFontFactory.CreateTtcFont`; `registerSystemFonts: false` turns it off).
   Chrome print defaults are mirrored (`HtmlBuilder.ApplyPageBox`): default margins 28pt; the page area starts at the margin
   rounded to whole CSS px and is laid out at ceil(paper − margins) px (A4: origin 37px, 720×1048px; exact ISO paper sizes);
-  shrink-to-fit of over-wide content (at most to 2/3), `line-height: normal` from font metrics, UA
+  shrink-to-fit like Chrome: the document width is max(explicit widths `RequiredWidth`, measured overflow of a first layout
+  pass – a table's min-content, long words, fixed-size images), the page is laid out again floor(min(width, 1.5 × page))
+  px wide and scaled to the paper (at most to 2/3), `line-height: normal` from font metrics, UA
   `table { border-collapse: separate; border-spacing: 2px }` (`cellspacing` supported). Inherited em/%-lengths
   (`line-height`, `letter-spacing`, `word-spacing`) compute where declared. Outside list markers end one space before the
   text; disc/circle/square markers are vector shapes with Blink's geometry (`List.MarkerShape`).
+  The parser always builds html/body like the HTML5 tree builder (so `body{}` rules and the UA body margin apply) and skips a
+  BOM; an unterminated `/*` comment swallows the rest of the stylesheet (CSS Syntax 3 – Chrome drops those rules too);
+  invalid (negative) widths/paddings/font sizes are dropped; `th` is centred only when the inherited text-align is the
+  initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
+  Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
+  Remaining known differences to Chrome: Latin kerning (Chrome kerns, MiniPdf does not: ~1–2px per long word),
+  `calc()`, Khmer word breaking (Chrome: ICU dictionary words, MiniPdf: syllables).
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
   maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like MiniPdf.

@@ -13,6 +13,7 @@ using MiniPdf.Layout;
 using MiniPdf.Layout.Borders;
 using MiniPdf.Layout.Element;
 using MiniPdf.Layout.Properties;
+using MiniPdf.Layout.Renderer;
 
 namespace MiniPdf.Html;
 
@@ -90,16 +91,19 @@ public static class HtmlConverter
         b.Prepare(root);
         var real = b.PageSize;
         float avail = real.GetWidth() - b.MarginLeft - b.MarginRight;
-        float scale = 1;
-        if (b.ShrinkToFit)
+        float scale = b.ShrinkToFit ? ShrinkScale(avail, b.RequiredWidth(root)) : 1;
+        var elements = b.Build(root, avail / scale);
+        if (b.ShrinkToFit && scale > MinShrink + 0.0001f)
         {
-            float need = b.RequiredWidth(root);
-            // Chrome: scale = page width / document width, shrinking at most by 1.5
-            if (need > avail + 0.01f) scale = Math.Max(2f / 3f, avail / need);
+            // Chrome lays the page out, measures how far its content overflows (a table is never narrower than its
+            // min-content width, a long word does not wrap) and lays it out again that much wider, scaled to the paper
+            float right = LayoutEngine.MeasureOverflow(new MeasureRoot(), elements, avail / scale);
+            float s2 = ShrinkScale(avail, right);
+            if (s2 < scale - 0.0001f) { scale = s2; elements = b.Build(root, avail / scale); }
         }
         var size = scale < 1 ? new PageSize(real.GetWidth() / scale, real.GetHeight() / scale) : real;
         pdf.SetDefaultPageSize(size);
-        var doc = new Document(pdf, size) { SnapToCssPixels = true };
+        var doc = new Document(pdf, size) { SnapToCssPixels = true, CssOverflow = true };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         b.InstallPageDecorations(pdf);
         if (scale < 1) InstallShrink(pdf, real, scale);
@@ -111,9 +115,26 @@ public static class HtmlConverter
             else if (k == "keywords") pdf.GetDocumentInfo().SetKeywords(v);
         }
         pdf.GetDocumentInfo().SetCreator("MiniPdf HtmlConverter");
-        foreach (var e in b.Build(root, size.GetWidth() - (b.MarginLeft + b.MarginRight) / scale)) doc.Add(e);
+        foreach (var e in elements) doc.Add(e);
         return doc;
     }
+
+    /// <summary>Chrome shrinks content wider than the page at most to 2/3 (and clips what is still wider).</summary>
+    private const float MinShrink = 2f / 3f;
+
+    /// <summary>
+    /// Chrome's print shrink-to-fit: a document wider than the page area is laid out again on a page
+    /// floor(min(document width, 1.5 × page width)) CSS px wide, which is then scaled down to the paper.
+    /// </summary>
+    private static float ShrinkScale(float avail, float need)
+    {
+        if (!(need > avail + 0.01f)) return 1;
+        float w = MathF.Floor(Math.Min(need, avail / MinShrink) / CssValues.PxToPt + 0.001f) * CssValues.PxToPt;
+        return w > avail + 0.01f ? avail / w : 1;
+    }
+
+    /// <summary>Root of the property tree for measuring (the defaults of a <see cref="Document"/>).</summary>
+    private sealed class MeasureRoot : RootElement<MeasureRoot> { }
 
     /// <summary>Scales every page (laid out on an enlarged virtual page) down to the real paper size.</summary>
     private static void InstallShrink(PdfDocument pdf, PageSize real, float scale)
@@ -863,13 +884,24 @@ internal sealed class HtmlBuilder
         float? w = st.Length("width", avail), h = st.Length("height");
         if (st.Get("width") == "auto") w = null;
         if (st.Get("height") == "auto") h = null;
+        // percentages resolve against the real container at layout time; in a table cell such an image adds nothing to
+        // the column's min-content width and only its auto size to the max-content width (CSS Sizing, Chrome)
+        float? pctW = w != null ? st.Percent("width") : null;
+        if (pctW != null) w = null;
         float? maxW = st.Length("max-width", avail);
+        bool pctMax = maxW != null && st.Percent("max-width") != null;
+        if (pctMax) maxW = null; // (the layout shrinks images that are wider than their container)
         if (w == null && h == null) { w = natW; h = natH; }
         else if (w == null) w = natW * h!.Value / natH;
         else if (h == null) h = natH * w.Value / natW;
         if (maxW is float mw && w > mw) { h = h * mw / w; w = mw; }
-        if (w > avail && avail > 0) { h = h * avail / w; w = avail; }
         img.ScaleAbsolute(w!.Value, h!.Value);
+        if (pctW is float pw)
+        {
+            img.SetWidth(UnitValue.CreatePercentValue(pw));
+            if (st.Get("height") is not (null or "auto") && st.Length("height") is float fh) img.SetHeight(fh);
+        }
+        img.CssCompressible = pctW != null || pctMax;
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
         if (opacity < 1) img.SetOpacity(opacity);
         return img;
@@ -1006,49 +1038,68 @@ internal sealed class HtmlBuilder
         }
         numCols = Math.Max(1, numCols);
 
-        // column widths: <col> elements, then the first row with explicit widths
+        // column widths as in Chrome: <col>/<colgroup> elements and every single-column cell with a specified width take
+        // part; a percentage beats a fixed width and the largest value of each kind wins (whatever row it is in).
+        // table-layout: fixed only looks at the <col> elements, else at the cells of the first row (CSS 2.1 17.5.2.1).
         float? tableW = st.Length("width", avail);
         if (st.Get("width") == "auto") tableW = null;
         bool fullWidth = st.Percent("width") is >= 99.5f;
+        bool collapse = (st.Get("border-collapse") ?? "separate").Equals("collapse", StringComparison.OrdinalIgnoreCase);
+        bool fixedLayout = (st.Get("table-layout") ?? "auto").Equals("fixed", StringComparison.OrdinalIgnoreCase) && tableW != null;
         var colW = new (float? pt, float? pct)[numCols];
-        var colNodes = n.Descendants().Where(d => d.Tag == "col").ToList();
-        int ci = 0;
-        foreach (var cn in colNodes)
+        var colFrame = new float[numCols]; // padding + border of the cell whose width won (fixed layout adds it to percentages)
+        var fromCol = new bool[numCols];
+        void Hint(int col, ComputedStyle cs, float frame)
         {
-            var cs = Style(cn);
-            int span = int.TryParse(cn.Attr("span"), out var sp) ? sp : 1;
-            for (int k = 0; k < span && ci < numCols; k++, ci++) colW[ci] = (cs.Length("width"), cs.Percent("width"));
-        }
-        foreach (var row in header.Concat(body).Take(3))
-            foreach (var cell in layouts[row].Where(c => c.ColSpan == 1 && c.Col < numCols))
+            if (cs.Get("width") is null or "auto") return;
+            if (cs.Percent("width") is float p)
             {
-                if (colW[cell.Col].pt != null || colW[cell.Col].pct != null) continue;
+                if (p < 0 || colW[col].pct is float old && old >= p) return;
+                colW[col] = (null, p); colFrame[col] = frame;
+            }
+            else if (cs.Length("width") is float w && w >= 0 && colW[col].pct == null && !(colW[col].pt is float oldPt && oldPt >= w + frame))
+            { colW[col] = (w + frame, null); colFrame[col] = frame; }
+        }
+        // a cell's width is its content box: the column also holds its padding and its (half, when collapsed) borders
+        float CellFrame(ComputedStyle cs) =>
+            (cs.Length("padding-left") ?? 0) + (cs.Length("padding-right") ?? 0) +
+            ((BorderOf(cs, "left")?.GetWidth() ?? 0) + (BorderOf(cs, "right")?.GetWidth() ?? 0)) * (collapse ? 0.5f : 1);
+        HtmlNode? OwnerTable(HtmlNode x) { for (var p = x.Parent; p != null; p = p.Parent) if (p.Tag == "table") return p; return null; }
+        int ci = 0;
+        foreach (var cn in n.Descendants().Where(d => (d.Tag == "col" || d.Tag == "colgroup" && !d.Children.Any(c => c.Tag == "col")) && OwnerTable(d) == n))
+        {
+            int span = Math.Clamp(int.TryParse(cn.Attr("span"), out var sp) ? sp : 1, 1, 1000);
+            for (int k = 0; k < span && ci < numCols; k++, ci++) { Hint(ci, Style(cn), 0); fromCol[ci] = colW[ci].pt != null || colW[ci].pct != null; }
+        }
+        var widthRows = fixedLayout ? header.Concat(body).Take(1) : header.Concat(body).Concat(footer);
+        foreach (var row in widthRows)
+            foreach (var cell in layouts[row].Where(c => c.ColSpan == 1 && c.Col < numCols && !(fixedLayout && fromCol[c.Col])))
+            {
                 var cs = Style(cell.Node);
-                if (cs.Get("width") is null or "auto") continue;
-                float extra = (cs.Length("padding-left") ?? 0) + (cs.Length("padding-right") ?? 0);
-                colW[cell.Col] = (cs.Length("width") is float w ? w + extra : null, cs.Percent("width"));
+                Hint(cell.Col, cs, CellFrame(cs));
             }
 
         Table table;
-        bool fixedLayout = (st.Get("table-layout") ?? "auto").Equals("fixed", StringComparison.OrdinalIgnoreCase) && tableW != null;
-        if (fixedLayout && colW.All(c => c.pt != null || c.pct != null))
+        int unset = colW.Count(c => c.pt == null && c.pct == null);
+        // fixed layout (Chrome): a percentage column is that share of the table plus the cell's padding and borders,
+        // columns without a width share what is left; the widths are then scaled to fill the table
+        var fixedWidths = new float[numCols];
+        for (int i = 0; i < numCols; i++) fixedWidths[i] = colW[i].pct is float fp ? fp / 100f * (tableW ?? avail) + colFrame[i] : colW[i].pt ?? 0;
+        float fixedRest = (tableW ?? avail) - fixedWidths.Sum();
+        if (fixedLayout && unset < numCols && (unset == 0 || fixedRest >= unset))
         {
-            float tw = tableW ?? avail;
-            var widths = colW.Select(c => c.pct != null ? UnitValue.CreatePercentValue(c.pct.Value) : UnitValue.CreatePointValue(c.pt!.Value)).ToArray();
-            if (widths.Any(u => u.IsPercentValue()) && widths.Any(u => u.IsPointValue()))
-                widths = colW.Select(c => UnitValue.CreatePointValue(c.pt ?? c.pct!.Value / 100f * tw)).ToArray();
-            table = new Table(widths);
-            if (tableW != null) table.SetWidth(fullWidth ? UnitValue.CreatePercentValue(100) : UnitValue.CreatePointValue(tableW.Value));
+            for (int i = 0; i < numCols; i++) if (colW[i].pt == null && colW[i].pct == null) fixedWidths[i] = fixedRest / unset;
+            table = new Table(UnitValue.CreatePointArray(fixedWidths));
+            table.SetWidth(fullWidth ? UnitValue.CreatePercentValue(100) : UnitValue.CreatePointValue(tableW!.Value));
         }
         else
         {
             // automatic layout (CSS default): widths are hints, content min widths always win
             table = new Table(numCols);
-            if (colW.Any(c => c.pt != null || c.pct != null)) table.ColumnHints = colW;
+            if (unset < numCols) table.ColumnHints = colW;
             if (fullWidth) table.UseAllAvailableWidth();
             else if (tableW != null) table.SetWidth(st.Percent("width") is float tp ? UnitValue.CreatePercentValue(tp) : UnitValue.CreatePointValue(tableW.Value));
         }
-        bool collapse = (st.Get("border-collapse") ?? "separate").Equals("collapse", StringComparison.OrdinalIgnoreCase);
 
         float cellAvail = (tableW ?? avail) / numCols;
         var edgeCells = new List<(Cell cell, bool top, bool bottom, bool left, bool right)>();
