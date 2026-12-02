@@ -71,6 +71,10 @@ public class Paragraph : BlockElement<Paragraph>
     public Paragraph AddTabStops(float defaultTabWidth) { TabWidth = defaultTabWidth; return this; }
 
     public Paragraph SetFirstLineIndent(float indent) => SetProperty(Property.FIRST_LINE_INDENT, indent);
+    /// <summary>Keeps at least this many lines at the bottom of a page when the paragraph breaks (else it moves to the next page).</summary>
+    public Paragraph SetOrphansControl(ParagraphOrphansControl control) => SetProperty(Property.ORPHANS_CONTROL, control);
+    /// <summary>Carries at least this many lines to the next page when the paragraph breaks.</summary>
+    public Paragraph SetWidowsControl(ParagraphWidowsControl control) => SetProperty(Property.WIDOWS_CONTROL, control);
     public Paragraph SetFixedLeading(float leading) => SetProperty(Property.LEADING, new Leading(Leading.FIXED, leading));
     public Paragraph SetMultipliedLeading(float leading) => SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, leading));
 
@@ -110,6 +114,10 @@ public class List : BlockElement<List>
     internal int StartIndex = 1;
     internal string PreSymbol = "", PostSymbol = ".";
     internal HorizontalAlignment SymbolAlignment = HorizontalAlignment.LEFT;
+    /// <summary>Right-aligned symbols end one space (of the symbol font) before the item box, like CSS outside markers; else 6pt.</summary>
+    internal bool SymbolGapIsSpace;
+    /// <summary>CSS <c>disc</c>, <c>circle</c> or <c>square</c>: right-aligned markers are painted as that shape, sized like Chrome.</summary>
+    internal string? MarkerShape;
 
     public List() { }
     public List(ListNumberingType type) { Symbol = type; }

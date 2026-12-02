@@ -176,8 +176,19 @@ legend { padding: 0 2px }
         }
         else cs.FontSize = parentSize;
         if (node.Tag == "html") cs.RootFontSize = cs.FontSize;
+        // inherited lengths relative to the font (em, ex, rem, % of the font size) compute at the declaring element and
+        // inherit as absolute lengths; only a plain number line-height inherits as a factor
+        foreach (var prop in FontRelativeInherited)
+        {
+            if (!cs.Specified.TryGetValue(prop, out var lv) || lv is "normal" or "inherit" or "initial" or "unset") continue;
+            if (float.TryParse(lv, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) continue;
+            var len = CssValues.Length(lv, cs.FontSize, cs.RootFontSize, out var lpct) ?? (prop == "line-height" && lpct != null ? lpct.Value / 100f * cs.FontSize : null);
+            if (len != null) cs.Specified[prop] = len.Value.ToString("0.####", CultureInfo.InvariantCulture) + "pt";
+        }
         return cs;
     }
+
+    private static readonly string[] FontRelativeInherited = { "line-height", "letter-spacing", "word-spacing" };
 
     /// <summary>HTML attributes that act like CSS (align, bgcolor, width, border, cellpadding ...).</summary>
     private static IEnumerable<(string, string)> PresentationalHints(HtmlNode n)

@@ -62,6 +62,8 @@ public class Document : RootElement<Document>, IDisposable
     private readonly PdfDocument _pdf;
     private PageSize _pageSize;
     private float _top = 36, _right = 36, _bottom = 36, _left = 36;
+    /// <summary>Paint text baselines on whole CSS pixels from the top of the page area, like Chrome (set by the HTML converter).</summary>
+    internal bool SnapToCssPixels;
     private Paginator? _paginator;
     private int _pageNumber;
     private readonly List<IBlockElement> _pendingKeepWithNext = new();
@@ -119,6 +121,7 @@ public class Document : RootElement<Document>, IDisposable
         _pageNumber = _pdf.GetPageNumber(page);
         var ctx = new DrawContext(_pdf, page, new PdfCanvas(page));
         var ps = page.GetPageSize();
+        if (SnapToCssPixels) ctx.SnapTop = ps.GetTop() - _top;
         return (ctx, ps.GetTop() - _top, ps.GetBottom() + _bottom);
     }
 

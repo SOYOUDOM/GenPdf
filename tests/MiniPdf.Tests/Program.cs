@@ -234,7 +234,10 @@ Test("HTML: lists and page break", () =>
     var b = Html("<ul><li>one</li><li>two</li></ul><div style='page-break-before:always'>page two</div>");
     using var r = new PdfDocument(new PdfReader(b));
     Assert(r.GetNumberOfPages() == 2, "pages " + r.GetNumberOfPages());
-    Assert(PdfTextExtractor.GetTextFromPage(r.GetPage(1)).Contains("• one"), "bullet");
+    // disc markers are painted shapes like in Chrome (no "•" in the text layer)
+    Assert(PdfTextExtractor.GetTextFromPage(r.GetPage(1)).StartsWith("one\ntwo"), PdfTextExtractor.GetTextFromPage(r.GetPage(1)));
+    var ops = System.Text.Encoding.Latin1.GetString(r.GetPage(1).GetContentBytes());
+    Assert(System.Text.RegularExpressions.Regex.Matches(ops, @" c\s").Count >= 8, "two filled circles");
     Assert(PdfTextExtractor.GetTextFromPage(r.GetPage(2)) == "page two", "page 2");
 });
 
@@ -357,6 +360,165 @@ Test("Table: separate border model with border spacing (iText API)", () =>
     float extra = Pitch(separate) - Pitch(collapsed);
     Assert(Math.Abs(extra - (5 + 1)) < 0.05, $"extra row pitch {extra}");
     Assert(Text(Build(true)).Contains("b2"), "text");
+});
+
+Test("Fonts: system font index reads names and styles without loading the files (incl. .ttc collections)", () =>
+{
+    if (khmerFont != null)
+    {
+        var faces = MiniPdf.Html.SystemFonts.ReadFaces(khmerFont);
+        Assert(faces.Count == 1 && faces[0].Families.Contains("battambang") && faces[0].Weight == 400, string.Join(",", faces.SelectMany(f => f.Families)));
+    }
+    var ttc = MiniPdf.Html.SystemFonts.Directories().SelectMany(d => Directory.EnumerateFiles(d, "*.ttc", SearchOption.AllDirectories)).FirstOrDefault();
+    if (ttc != null)
+    {
+        var faces = MiniPdf.Html.SystemFonts.ReadFaces(ttc);
+        Assert(faces.Count >= 1 && faces.All(f => f.Families.Count > 0), "ttc faces");
+        var last = PdfFontFactory.CreateTtcFont(ttc, faces.Count - 1);
+        Assert(last.ContainsGlyph('A'), "ttc face");
+    }
+});
+
+Test("HTML: font-family finds installed fonts like a browser; Arial/Times/Courier stay standard fonts", () =>
+{
+    var fp = new MiniPdf.Html.DefaultFontProvider();
+    var arial = fp.Find("Arial", false, false, out _, out _);
+    Assert(arial != null && arial.GetFontName().Contains("Helvetica"), arial?.GetFontName() ?? "null");
+    var file = MiniPdf.Html.SystemFonts.Directories().SelectMany(d => Directory.EnumerateFiles(d, "*.ttf", SearchOption.AllDirectories)).FirstOrDefault();
+    if (file == null) return; // no installed fonts on this machine
+    var family = MiniPdf.Html.SystemFonts.ReadFaces(file)[0].Families.First();
+    var found = fp.Find(family, false, false, out _, out _);
+    Assert(found is PdfType0Font, $"{family}: {found?.GetFontName() ?? "null"}");
+    var off = new MiniPdf.Html.DefaultFontProvider(registerSystemFonts: false).Find(family, false, false, out _, out _);
+    Assert(off is null or PdfType1Font, $"system fonts disabled: {off?.GetFontName()}");
+});
+
+Test("HTML: Chrome page box (A4 = 720px wide), shrink = 720 / content width, at most to 2/3", () =>
+{
+    (float x, float end) Span(int px)
+    {
+        using var d = new PdfDocument(new PdfReader(Html($"<body style='margin:0'><div style='width:{px}px;text-align:right;font:12px Arial'>END</div></body>")));
+        var st = new LocationTextExtractionStrategy();
+        PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+        return (st.GetChunks().Min(c => c.X), st.GetChunks().Max(c => c.EndX));
+    }
+    const float left = 37 * 0.75f;
+    foreach (var (px, want) in new[] { (600, left + 450), (720, left + 540), (900, left + 540), (1080, left + 540) })
+        Assert(Math.Abs(Span(px).end - want) < 0.6, $"{px}px: right end {Span(px).end}, expected {want}");
+    // "END" in Helvetica at 9pt is 19pt wide; 1200px content is shrunk to 2/3 only (720/1200 would be 0.6)
+    var (x0, x1) = Span(1200);
+    Assert(Math.Abs((x1 - x0) - 2.111f * 9 * 2 / 3) < 0.2, $"1200px: text width {x1 - x0}");
+});
+
+Test("HTML: orphans/widows (CSS default 2) move a two-line paragraph instead of splitting it", () =>
+{
+    // the A4 page area is 1048px tall: after 1030px there is room for one 14px line only
+    string Doc(string extra) => "<body style='margin:0;font:12px Arial'><div style='height:1030px'></div>" +
+        $"<p style='margin:0;width:200px{extra}'>alpha beta gamma delta epsilon zeta eta theta iota kappa</p></body>";
+    var kept = Html(Doc(""));
+    Assert(!Text(kept, null, 1).Contains("alpha") && Text(kept, null, 2).Contains("alpha"), "paragraph must move to page 2");
+    var split = Html(Doc(";orphans:1;widows:1"));
+    Assert(Text(split, null, 1).Contains("alpha") && !Text(split, null, 2).Contains("alpha"), "orphans:1 lets the paragraph split");
+});
+
+Test("Paragraph: SetOrphansControl / SetWidowsControl (iText API)", () =>
+{
+    byte[] Build(Action<Paragraph> setup) => Make(doc =>
+    {
+        doc.Add(new Div().SetHeight(PageSize.A4.GetHeight() - 72 - 20).SetMargin(0));
+        var p = new Paragraph("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen")
+            .SetWidth(120).SetMargin(0).SetFontSize(12);
+        setup(p);
+        doc.Add(p);
+    });
+    Assert(Text(Build(_ => { }), null, 1).Contains("one"), "no control: first line stays on page 1");
+    Assert(!Text(Build(p => p.SetOrphansControl(new ParagraphOrphansControl(2))), null, 1).Contains("one"), "orphans 2: moved");
+    var widows = Build(p => p.SetWidowsControl(new ParagraphWidowsControl(100, int.MaxValue, false)));
+    Assert(!Text(widows, null, 1).Contains("one"), "widows larger than the paragraph: moved");
+});
+
+Test("HTML: list item padding indents the text; the marker stays outside the li box (Chrome)", () =>
+{
+    using var d = new PdfDocument(new PdfReader(Html("<body style='margin:0'><ol style='margin:0;padding-left:40px;font:12px Arial'><li style='padding-left:10px'>Item</li></ol></body>")));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    var item = st.GetChunks().First(c => c.Text.Contains("Item"));
+    var marker = st.GetChunks().First(c => c.Text.Contains("1."));
+    float box = 37 * 0.75f + 30; // page area + 40px list padding
+    Assert(Math.Abs(item.X - (box + 7.5f)) < 0.3, $"text at {item.X}");
+    Assert(Math.Abs(marker.EndX - (box - 0.278f * 9)) < 0.5, $"marker ends at {marker.EndX}");
+});
+
+Test("HTML: disc/circle/square markers are shapes sized and placed like Chrome's", () =>
+{
+    // Arial 14px: ascent 13px, offset 2/3 of it = 8px, bullet (8 + 1) / 2 = 4px, from 15px to 11px before the text,
+    // 7px below the top of the text box (= page area top, line-height normal); Chrome paints exactly this rectangle
+    using var d = new PdfDocument(new PdfReader(Html("<body style='margin:0'><ul style='margin:0;padding-left:40px;font:14px Arial'><li>Item</li></ul>" +
+        "<ul style='list-style:square;margin:0;padding-left:40px;font:14px Arial'><li>Sq</li></ul></body>")));
+    var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
+    var m = System.Text.RegularExpressions.Regex.Match(ops, @"(-?[\d.]+ -?[\d.]+ m\s+)((-?[\d.]+ ){6}c\s+){4}");
+    Assert(m.Success, "ellipse path");
+    var v = System.Text.RegularExpressions.Regex.Matches(m.Value, @"-?[\d.]+").Select(x => float.Parse(x.Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+    var xs = v.Where((_, i) => i % 2 == 0).ToList(); var ys = v.Where((_, i) => i % 2 == 1).ToList();
+    float text = 37 * 0.75f + 30, top = d.GetPage(1).GetPageSize().GetTop() - 37 * 0.75f;
+    Assert(Math.Abs(xs.Min() - (text - 11.25f)) < 0.01 && Math.Abs(xs.Max() - (text - 8.25f)) < 0.01, $"x {xs.Min()}..{xs.Max()}");
+    Assert(Math.Abs(ys.Max() - (top - 5.25f)) < 0.01 && Math.Abs(ys.Min() - (top - 8.25f)) < 0.01, $"y {ys.Min()}..{ys.Max()}");
+    var sq = System.Text.RegularExpressions.Regex.Match(ops, @"(-?[\d.]+) (-?[\d.]+) 3 3 re");
+    Assert(sq.Success && Math.Abs(float.Parse(sq.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) - (text - 11.25f)) < 0.01, "square marker");
+    Assert(!PdfTextExtractor.GetTextFromPage(d.GetPage(1)).Contains('•'), "no bullet glyph");
+});
+
+Test("HTML: margins stay at the document start and after forced breaks, truncated after automatic breaks (Chrome)", () =>
+{
+    var b = Html("<body style='margin:0;font:14px Arial'><p style='margin:20px 0;line-height:20px'>first</p>" +
+        "<p style='break-before:page;margin:40px 0 20px;line-height:20px'>forced</p>" +
+        string.Concat(Enumerable.Range(1, 60).Select(i => $"<p style='margin:20px 0;line-height:20px'>L{i}</p>")) + "</body>");
+    using var d = new PdfDocument(new PdfReader(b));
+    float top = d.GetPage(1).GetPageSize().GetTop() - 37 * 0.75f;
+    float First(int page) => (top - LineYs(b, page)[0]) / 0.75f; // first baseline below the page area top, in px
+    // Arial 14px in a 20px line: ascent 13 + half-leading floor((20 - 16) / 2) = 15px
+    Assert(Math.Abs(First(1) - 35) < 0.01, $"page 1: {First(1)}px");
+    Assert(Math.Abs(First(2) - 55) < 0.01, $"page 2 (forced break): {First(2)}px");
+    Assert(Math.Abs(First(3) - 15) < 0.01, $"page 3 (automatic break): {First(3)}px");
+});
+
+Test("HTML: line boxes like Blink: LayoutUnit line-height, floored half-leading, baselines on whole px", () =>
+{
+    // 13pt = 17.333px: line-height 1.6 -> 27.71875px (1/64 px units); Arial ascent 16, descent 4 -> baseline 16 + 3 = 19px;
+    // the second paragraph's baseline at 46.72px is painted at 47px like Chrome
+    var b = Html("<body style='margin:0'><p style='margin:0;font:13pt Arial;line-height:1.6'>A</p><p style='margin:0;font:13pt Arial;line-height:1.6'>B</p></body>");
+    using var d = new PdfDocument(new PdfReader(b));
+    float top = d.GetPage(1).GetPageSize().GetTop() - 37 * 0.75f;
+    var ys = LineYs(b).Select(y => (top - y) / 0.75f).ToList();
+    Assert(Math.Abs(ys[0] - 19) < 0.01 && Math.Abs(ys[1] - 47) < 0.01, string.Join(", ", ys));
+    // a percentage or em line-height is computed where it is declared and inherited as a length, a number as a factor
+    float PitchPx(string lh) => Pitch(LineYs(Html($"<div style='font:10px Arial;line-height:{lh}'><p style='margin:0;font-size:20px'>A<br>B</p></div>"))) / 0.75f;
+    Assert(Math.Abs(PitchPx("200%") - 20) < 0.01 && Math.Abs(PitchPx("2em") - 20) < 0.01, $"200%: {PitchPx("200%")}px, 2em: {PitchPx("2em")}px");
+    Assert(Math.Abs(PitchPx("2") - 40) < 0.01, $"2: {PitchPx("2")}px");
+});
+
+Test("HTML: @page margins put the page area on whole CSS pixels (1.6cm = 60.47px -> 60px)", () =>
+{
+    using var d = new PdfDocument(new PdfReader(Html("<style>@page { margin: 1.6cm }</style><body style='margin:0;font:12px Arial'>X</body>")));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    Assert(Math.Abs(st.GetChunks()[0].X - 45) < 0.01, $"x {st.GetChunks()[0].X}");
+});
+
+Test("HTML: inline image margins (negative too) and vertical-align: top shape the line box like Chrome", () =>
+{
+    const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    float After(string align)
+    {
+        var b = Html($"<body style='margin:0;font:11px Arial'><div><img src='{png}' style='width:100px;height:100px;margin:-10px;vertical-align:{align}'></div><div>after</div></body>");
+        using var d = new PdfDocument(new PdfReader(b));
+        float top = d.GetPage(1).GetPageSize().GetTop() - 37 * 0.75f;
+        return (top - LineYs(b)[0]) / 0.75f;
+    }
+    // the margin box is 80px tall; top-aligned it is the whole line box, baseline-aligned the strut adds its 2px descent;
+    // the next line's baseline lies 10px (Arial 11px ascent) further down
+    Assert(Math.Abs(After("top") - 90) < 0.01, $"top: {After("top")}px");
+    Assert(Math.Abs(After("baseline") - 92) < 0.01, $"baseline: {After("baseline")}px");
 });
 
 // ---- external files ---------------------------------------------------------------------------------

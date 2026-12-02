@@ -49,12 +49,19 @@ no test framework package. Add new tests there.
 - **Events**: `END_PAGE` handlers run at `PdfDocument.Close()` for every page, so total page count is known (differs from iText).
 - **Layout engine**: elements → list of `LItem` (`LRow` unbreakable rows, `LBlockStart/End` for decorations, `LPageBreak`).
   `Paginator` places them; backgrounds of blocks that split across pages go to an "under" content stream.
+  Margin spacers at the top of a page are dropped only after an automatic break; at the document start and after a forced
+  break (`AreaBreak`, CSS `break-before: page`) they stay (CSS fragmentation, Chrome, iText). Paragraph line groups honour
+  orphans/widows (`SetOrphansControl/SetWidowsControl`, CSS default 2).
   Properties resolve own → style → parent (if inherited) → element default (`Ctx`). Margins/paddings are boxed `float`s.
   `Paragraph` defaults: margins 4pt, leading ×1.35. `Cell` defaults: padding 2, solid 0.5 black border.
   Tables default to **collapsed** borders (centred on cell edges; each shared edge takes the wider border and both cells
   reserve half of it, the outer halves lie inside the table box – CSS 2.1 17.6.2 / iText). `SetBorderCollapse(SEPARATE)` +
   `SetHorizontalBorderSpacing/SetVerticalBorderSpacing`: cells draw their whole borders inside their box, spacing between them.
   `Leading.NORMAL` = per-font ascent+descent+lineGap, each rounded to whole CSS px (Blink), union over the fonts of the line.
+  HTML leadings (`Leading.Css`) use the same Blink line box for numbers/lengths: per inline box rounded px ascent/descent,
+  half-leading above floored to whole px, a factor applied to the LayoutUnit (1/64 px) font size; inline images contribute
+  their margin box (negative margins too) and `vertical-align` top/middle/bottom (`Property.VERTICAL_ALIGNMENT` on the image).
+  HTML documents paint text baselines on whole CSS px below the page area top (`DrawContext.SnapY`), like Chrome.
   Table rows never split across pages (whole rows move).
 - **Fonts/shaping**: `PdfType0Font.GetWidth(string)` and `PdfCanvas.ShowText` shape automatically when text contains Khmer;
   output is a positioned `TJ` wrapped in `/Span <</ActualText ...>> BDC ... EMC`. Shape results are cached per string.
@@ -64,8 +71,17 @@ no test framework package. Add new tests there.
   Sibling + parent/first-child vertical margins collapse. Flex rows and grid columns are approximated by borderless tables.
   `@page` size/margins and margin boxes (`counter(page)`, `counter(pages)`, `counter(page, khmer)`) are drawn in an END_PAGE handler.
   All registered `FontProvider` fonts are appended as fallbacks (so Khmer works even with `font-family: Arial`).
-  Chrome print defaults are mirrored: 1cm page margins, shrink-to-fit of over-wide content, `line-height: normal` from font
-  metrics, UA `table { border-collapse: separate; border-spacing: 2px }` (`cellspacing` attribute supported).
+  `DefaultFontProvider` also finds installed system fonts by family name like a browser (`SystemFonts`: lazy name-table
+  index of the OS font folders, .ttc via `PdfFontFactory.CreateTtcFont`; `registerSystemFonts: false` turns it off).
+  Chrome print defaults are mirrored (`HtmlBuilder.ApplyPageBox`): default margins 28pt; the page area starts at the margin
+  rounded to whole CSS px and is laid out at ceil(paper − margins) px (A4: origin 37px, 720×1048px; exact ISO paper sizes);
+  shrink-to-fit of over-wide content (at most to 2/3), `line-height: normal` from font metrics, UA
+  `table { border-collapse: separate; border-spacing: 2px }` (`cellspacing` supported). Inherited em/%-lengths
+  (`line-height`, `letter-spacing`, `word-spacing`) compute where declared. Outside list markers end one space before the
+  text; disc/circle/square markers are vector shapes with Blink's geometry (`List.MarkerShape`).
+  Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
+  Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
+  maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like MiniPdf.
 
 ## Shaping engine – lessons that must not regress
 The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz 11 with **0 differences** on 8 fonts

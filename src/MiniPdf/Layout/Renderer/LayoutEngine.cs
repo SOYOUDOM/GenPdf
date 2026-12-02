@@ -150,6 +150,8 @@ internal static class LayoutEngine
         public float? StrokeWidth;
         public Image? Img;
         public float ImgW, ImgH;
+        public float ImgMT, ImgMR, ImgMB, ImgML;    // margins of an inline image (negative ones too): its margin box sits on the line
+        public VerticalAlignment? ImgVAlign;        // CSS vertical-align top / middle / bottom of an inline image (null = baseline)
         public bool IsTab;
         /// <summary>The font the style asked for when <see cref="Font"/> is a fallback (both count for line-height: normal).</summary>
         public PdfFont? Primary;
@@ -157,14 +159,14 @@ internal static class LayoutEngine
 
         public float Measure(string s)
         {
-            if (Img != null) return ImgW;
+            if (Img != null) return ImgML + ImgW + ImgMR;
             float w = Font.GetWidth(s, Size);
             int n = s.Length;
             if (CharSpacing != 0) w += CharSpacing * n;
             if (WordSpacing != 0) w += WordSpacing * s.Count(ch => ch == ' ');
             return w * HScale / 100f;
         }
-        public float Ascent => Img != null ? ImgH : Font.GetAscent(Size) + Rise;
+        public float Ascent => Img != null ? ImgMT + ImgH + ImgMB : Font.GetAscent(Size) + Rise;
         public float Descent => Img != null ? 0 : Font.GetDescent(Size) + Rise;
     }
 
@@ -300,6 +302,9 @@ internal static class LayoutEngine
                     var r = MakeRun(cc, "￼");
                     var (w, h) = ImageSize(img, avail, float.MaxValue);
                     r.Img = img; r.ImgW = w; r.ImgH = h;
+                    r.ImgMT = cc.OwnF(Property.MARGIN_TOP); r.ImgMR = cc.OwnF(Property.MARGIN_RIGHT);
+                    r.ImgMB = cc.OwnF(Property.MARGIN_BOTTOM); r.ImgML = cc.OwnF(Property.MARGIN_LEFT);
+                    r.ImgVAlign = cc.Own(Property.VERTICAL_ALIGNMENT) as VerticalAlignment?;
                     runs.Add(r);
                     break;
                 }
@@ -314,6 +319,7 @@ internal static class LayoutEngine
         public string Text = "";
         public float Width;
         public bool Space, Newline;
+        public float YOff;     // images: bottom of the margin box relative to the baseline (vertical-align)
     }
 
     internal sealed class Line
@@ -331,7 +337,7 @@ internal static class LayoutEngine
         var atoms = new List<Atom>();
         foreach (var r in runs)
         {
-            if (r.Img != null || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.ImgW }); continue; }
+            if (r.Img != null || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.Measure(r.Text) }); continue; }
             var word = new System.Text.StringBuilder();
             void Flush()
             {
@@ -362,6 +368,9 @@ internal static class LayoutEngine
 
     /// <summary>Rounds a length (in points) to whole CSS pixels, as browsers do with font metrics.</summary>
     private static float RoundPx(float pt) => MathF.Floor(pt / 0.75f + 0.5f) * 0.75f;
+    private static float FloorPx(float pt) => MathF.Floor(pt / 0.75f + 0.001f) * 0.75f;
+    /// <summary>A length in points truncated to Blink's LayoutUnit precision (1/64 CSS px).</summary>
+    private static float LayoutUnit(float pt) => MathF.Floor(pt / 0.75f * 64 + 0.001f) / 64 * 0.75f;
 
     internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun)
     {
@@ -436,25 +445,53 @@ internal static class LayoutEngine
                 maxSize = Math.Max(maxSize, r.Img != null ? 0 : r.Size);
             }
             if (maxSize == 0) maxSize = defaultSize;
-            if (leading.Type == Leading.NORMAL)
+            if (leading.Type == Leading.NORMAL || leading.Css)
             {
-                // CSS line-height: normal (Blink): the strut and every font used on the line contribute their rounded
-                // ascent + descent + line gap; the line box spans the highest and the lowest of them
+                // CSS line box (Blink): the strut and every inline box are line-height tall, with the font's rounded
+                // ascent A and descent D inside and the half-leading above them floored to whole px; line-height: normal
+                // is A + D + line gap of each font used on the line (fallback fonts included), else only the box's
+                // primary font counts. The line box spans the highest and the lowest of these boxes.
                 float up = 0, down = 0;
                 void Add(float u, float d) { up = Math.Max(up, u); down = Math.Max(down, d); }
                 void AddFont(PdfFont f, float size, float rise)
                 {
                     var (a, d, g) = f.GetLineMetrics();
-                    float A = RoundPx(a * size), D = RoundPx(d * size), G = RoundPx(g * size);
-                    Add(A + G / 2 + rise, D + G / 2 - rise);
+                    float A = RoundPx(a * size), D = RoundPx(d * size);
+                    // a factor applies to the font size as a LayoutUnit (1/64 px, truncated) and truncates again (Blink)
+                    float lh = leading.Type switch { Leading.NORMAL => A + D + RoundPx(g * size), Leading.FIXED => leading.Value, _ => LayoutUnit(leading.Value * LayoutUnit(size)) };
+                    float above = A + FloorPx((lh - A - D) / 2);
+                    Add(above + rise, lh - above - rise);
                 }
                 if (defaultRun != null && defaultRun.Img == null) AddFont(defaultRun.Font, defaultRun.Size, 0);
+                float xMid = defaultRun != null && defaultRun.Img == null ? defaultRun.Font.GetXHeightRatio() * defaultRun.Size / 2 : 0;
                 foreach (var r in used)
                 {
-                    if (r.Img != null) { Add(r.ImgH + r.Rise, -r.Rise); continue; }
+                    if (r.Img != null)
+                    {
+                        float ih = r.Ascent;
+                        if (r.ImgVAlign == VerticalAlignment.MIDDLE) Add(ih / 2 + xMid, ih / 2 - xMid);
+                        else if (r.ImgVAlign == null) Add(ih + r.Rise, -r.Rise);
+                        continue;
+                    }
+                    if (leading.Type != Leading.NORMAL) { AddFont(r.Primary ?? r.Font, r.Size, r.Rise); continue; }
                     AddFont(r.Font, r.Size, r.Rise);
                     if (r.Primary != null) AddFont(r.Primary, r.Size, r.Rise);
                 }
+                // boxes aligned to the line box (vertical-align top / bottom) only grow it when taller than the rest
+                foreach (var r in used)
+                    if (r.Img != null && r.ImgVAlign is VerticalAlignment.TOP or VerticalAlignment.BOTTOM && r.Ascent > up + down)
+                    {
+                        if (r.ImgVAlign == VerticalAlignment.TOP) down = r.Ascent - up; else up = r.Ascent - down;
+                    }
+                foreach (var a in l.Atoms)
+                    if (a.R.Img is not null)
+                        a.YOff = a.R.ImgVAlign switch
+                        {
+                            VerticalAlignment.TOP => up - a.R.Ascent,
+                            VerticalAlignment.BOTTOM => -down,
+                            VerticalAlignment.MIDDLE => xMid - a.R.Ascent / 2,
+                            _ => a.R.Rise
+                        };
                 l.Ascent = asc; l.Descent = desc; l.Height = up + down; l.Baseline = up;
                 continue;
             }
@@ -477,10 +514,17 @@ internal static class LayoutEngine
             var lines = BreakLines(Tokenize(runs), iw, c.OwnF(Property.FIRST_LINE_INDENT), p.TabWidth, lead, defaultRun.Size, defaultRun);
             var align = c.Get(Property.TEXT_ALIGNMENT) is TextAlignment ta ? ta : TextAlignment.LEFT;
             var rows = new List<LItem>();
+            int orphans = (c.Get(Property.ORPHANS_CONTROL) as ParagraphOrphansControl)?.GetMinOrphans() ?? 1;
+            var widowsControl = c.Get(Property.WIDOWS_CONTROL) as ParagraphWidowsControl;
+            int widows = widowsControl?.GetMinWidows() ?? 1;
+            var group = lines.Count > 1 && (orphans > 1 || widows > 1)
+                ? new LineGroup { Orphans = orphans, Widows = widows, MaxMove = widowsControl?.GetMaxLinesToMove() ?? int.MaxValue } : null;
             foreach (var line in lines)
             {
                 var l = line;
-                rows.Add(new LRow { Height = l.Height, Baseline = l.Baseline, Draw = (ctx, top) => DrawLine(ctx, l, ix, iw, top - l.Baseline, align) });
+                var row = new LRow { Height = l.Height, Baseline = l.Baseline, Draw = (ctx, top) => DrawLine(ctx, l, ix, iw, top - l.Baseline, align) };
+                if (group != null) { row.Group = group; row.LineIndex = group.Lines.Count; group.Lines.Add(row); }
+                rows.Add(row);
             }
             return rows;
         });
@@ -490,11 +534,13 @@ internal static class LayoutEngine
     {
         public Run R = null!;
         public string Text = "";
-        public float X, Width;
+        public float X, Width, YOff;
     }
 
     internal static void DrawLine(DrawContext ctx, Line line, float x, float width, float baseline, TextAlignment align)
     {
+        float rawBaseline = baseline;
+        baseline = ctx.SnapY(baseline);
         float free = width - line.Indent - line.Width;
         float startX = x + line.Indent;
         float extraPerSpace = 0;
@@ -521,7 +567,7 @@ internal static class LayoutEngine
                 if (a.R.Underlines != null || a.R.Bg != null || a.R.Action != null) segs.Add(new Segment { R = a.R, Text = "", X = cx, Width = w });
                 cx += w; cur = null; continue;
             }
-            if (breakSeg) { cur = new Segment { R = a.R, Text = a.Text, X = cx, Width = w }; segs.Add(cur); }
+            if (breakSeg) { cur = new Segment { R = a.R, Text = a.Text, X = cx, Width = w, YOff = a.YOff }; segs.Add(cur); }
             else { cur!.Text += a.Text; cur.Width += w; }
             cx += w;
         }
@@ -530,7 +576,7 @@ internal static class LayoutEngine
         foreach (var s in segs)
         {
             var r = s.R;
-            float asc = r.Img != null ? r.ImgH : r.Font.GetAscent(r.Size), desc = r.Img != null ? 0 : r.Font.GetDescent(r.Size);
+            float asc = r.Img != null ? r.Ascent : r.Font.GetAscent(r.Size), desc = r.Img != null ? 0 : r.Font.GetDescent(r.Size);
             if (r.Bg != null)
             {
                 c.SaveState();
@@ -540,7 +586,9 @@ internal static class LayoutEngine
             }
             if (r.Img != null)
             {
-                c.AddXObjectFittedIntoRectangle(r.Img.XObject, new Rectangle(s.X, baseline, r.ImgW, r.ImgH));
+                // images are boxes: their top edge is snapped on its own, not moved with the text baseline
+                float imgTop = ctx.SnapY(rawBaseline + s.YOff + r.ImgMB + r.ImgH);
+                c.AddXObjectFittedIntoRectangle(r.Img.XObject, new Rectangle(s.X + r.ImgML, imgTop - r.ImgH, r.ImgW, r.ImgH));
             }
             else if (s.Text.Length > 0)
             {
@@ -721,14 +769,49 @@ internal static class LayoutEngine
                     var orig = first.Draw;
                     float baseOff = first.Baseline >= 0 ? first.Baseline : run.Font.GetAscent(run.Size);
                     float symW = run.Measure(run.Text);
-                    float sx = list.SymbolAlignment == HorizontalAlignment.RIGHT ? ix + indent - 6 - symW : ix;
-                    var line = new Line { Width = symW, IsLast = true };
-                    line.Atoms.Add(new Atom { R = run, Text = run.Text, Width = symW });
-                    first.Draw = (ctx, top) =>
+                    float itemLeft = ix + indent + c.Child(items[i]).OwnF(Property.MARGIN_LEFT);
+                    if (list.MarkerShape != null && items[i].Symbol == null && list.SymbolAlignment == HorizontalAlignment.RIGHT)
                     {
-                        orig?.Invoke(ctx, top);
-                        DrawLine(ctx, line, sx, symW + 1, top - baseOff, TextAlignment.LEFT);
-                    };
+                        // CSS disc/circle/square markers are painted as shapes like Chrome does (Blink ListMarker:
+                        // InlineMarginsForOutside + RelativeSymbolMarkerRect): with the primary font's ascent a in whole px,
+                        // offset = 2a/3, the bullet is (offset + 1) / 2 px square, starts offset + 7 px before the text and
+                        // 3(a - offset)/2 px below the top of the line's text box (baseline - a)
+                        var primary = MakeRun(c.Child(items[i]), "");
+                        float px = primary.Size / 0.75f;
+                        int ascent = (int)MathF.Round(primary.Font.GetLineMetrics().Ascent * px), offset = ascent * 2 / 3;
+                        float bullet = (offset + 1) / 2 * 0.75f, bx = itemLeft - (offset + 7) * 0.75f, down = 3 * (ascent - offset) / 2 * 0.75f;
+                        float topOff = first.Baseline >= 0 ? first.Baseline - ascent * 0.75f : 0;
+                        string shape = list.MarkerShape;
+                        var color = primary.Color;
+                        float opacity = primary.Opacity;
+                        first.Draw = (ctx, top) =>
+                        {
+                            orig?.Invoke(ctx, top);
+                            var cv = ctx.Canvas;
+                            float y = ctx.SnapY(top - topOff - down) - bullet; // bottom of the bullet box, top edge on a whole px
+                            cv.SaveState();
+                            if (opacity < 1) cv.SetExtGState(new PdfExtGState().SetFillOpacity(opacity).SetStrokeOpacity(opacity));
+                            if (shape == "circle")
+                                cv.SetStrokeColor(color).SetLineWidth(0.75f).Ellipse(bx, y, bx + bullet, y + bullet).Stroke();
+                            else if (shape == "square")
+                                cv.SetFillColor(color).Rectangle(bx, y, bullet, bullet).Fill();
+                            else
+                                cv.SetFillColor(color).Ellipse(bx, y, bx + bullet, y + bullet).Fill();
+                            cv.RestoreState();
+                        };
+                    }
+                    else
+                    {
+                        float sx = list.SymbolAlignment != HorizontalAlignment.RIGHT ? ix
+                            : itemLeft - (list.SymbolGapIsSpace ? run.Measure(" ") : 6) - symW; // "1. ": one space before the text like CSS markers
+                        var line = new Line { Width = symW, IsLast = true };
+                        line.Atoms.Add(new Atom { R = run, Text = run.Text, Width = symW });
+                        first.Draw = (ctx, top) =>
+                        {
+                            orig?.Invoke(ctx, top);
+                            DrawLine(ctx, line, sx, symW + 1, top - baseOff, TextAlignment.LEFT);
+                        };
+                    }
                 }
                 result.AddRange(itemItems);
             }

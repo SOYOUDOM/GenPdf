@@ -40,12 +40,15 @@ public class ConverterProperties
     public ConverterProperties SetAllowRemoteResources(bool allow) { AllowRemote = allow; return this; }
     /// <summary>Page size when the CSS has no @page size (default A4).</summary>
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
-    /// <summary>Page margin in points when the CSS has no @page margin (default 1cm = 28.35pt, like Chrome's print-to-PDF).</summary>
+    /// <summary>
+    /// Page margin in points when the CSS has no @page margin. Default: like Chrome's print-to-PDF – 28pt (1cm truncated
+    /// to whole points). Like in Chrome, the page area starts at a whole CSS pixel and spans whole CSS pixels (A4: 720 x 1048 px).
+    /// </summary>
     public ConverterProperties SetDefaultMargin(float points) { Margin = points; return this; }
     internal bool ShrinkToFit = true;
     /// <summary>
     /// Like Chrome's print-to-PDF: when content is wider than the page (e.g. a 21cm wide wrapper plus padding),
-    /// lay it out at its full width and scale every page down to fit (at most to 50%). Default true.
+    /// lay it out at its full width and scale every page down to fit (at most to 2/3, wider content is clipped). Default true.
     /// </summary>
     public ConverterProperties SetShrinkToFit(bool shrink) { ShrinkToFit = shrink; return this; }
     /// <summary>Extra CSS applied after the document's own styles.</summary>
@@ -91,11 +94,12 @@ public static class HtmlConverter
         if (b.ShrinkToFit)
         {
             float need = b.RequiredWidth(root);
-            if (need > avail + 0.5f) scale = Math.Max(0.5f, avail / need);
+            // Chrome: scale = page width / document width, shrinking at most by 1.5
+            if (need > avail + 0.01f) scale = Math.Max(2f / 3f, avail / need);
         }
         var size = scale < 1 ? new PageSize(real.GetWidth() / scale, real.GetHeight() / scale) : real;
         pdf.SetDefaultPageSize(size);
-        var doc = new Document(pdf, size);
+        var doc = new Document(pdf, size) { SnapToCssPixels = true };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         b.InstallPageDecorations(pdf);
         if (scale < 1) InstallShrink(pdf, real, scale);
@@ -149,9 +153,8 @@ internal sealed class HtmlBuilder
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     public PageSize PageSize = PageSize.A4;
-    /// <summary>Chrome's default print margin: 1cm.</summary>
-    internal const float DefaultMargin = 72f / 2.54f;
-    public float MarginTop = DefaultMargin, MarginRight = DefaultMargin, MarginBottom = DefaultMargin, MarginLeft = DefaultMargin;
+    // page margins in points; NaN = not given by the CSS or the caller -> Chrome's default (see ApplyPageBox)
+    public float MarginTop = float.NaN, MarginRight = float.NaN, MarginBottom = float.NaN, MarginLeft = float.NaN;
     public string? Title;
     public readonly List<(string, string)> Meta = new();
     private readonly Dictionary<string, List<CssDeclaration>> _marginBoxes = new();
@@ -262,6 +265,33 @@ internal sealed class HtmlBuilder
         if (_props.ExtraCss != null) AddStyleSheet(_props.ExtraCss, _baseDir);
         _resolver = new StyleResolver(_sheets);
         ApplyPageRules();
+        ApplyPageBox();
+    }
+
+    /// <summary>
+    /// Chrome's print-to-PDF page box: default margins are 28pt (1cm truncated to whole points); the page area starts at
+    /// the margin rounded to whole CSS pixels and is laid out at the exact paper-minus-margins size rounded up to whole
+    /// pixels. A4 with default margins: origin 37px, 720 x 1048 px; <c>@page { margin: 1.6cm }</c> (60.47px): origin 60px.
+    /// </summary>
+    private void ApplyPageBox()
+    {
+        const float px = 0.75f, chromeDefault = 28;
+        float l = float.IsNaN(MarginLeft) ? chromeDefault : MarginLeft, r = float.IsNaN(MarginRight) ? chromeDefault : MarginRight;
+        float t = float.IsNaN(MarginTop) ? chromeDefault : MarginTop, b = float.IsNaN(MarginBottom) ? chromeDefault : MarginBottom;
+        static float Origin(float m) => MathF.Round(m / px, MidpointRounding.AwayFromZero) * px;
+        static float Area(float paper, float m1, float m2) => MathF.Ceiling((ExactPaper(paper) - m1 - m2) / px - 0.01f) * px;
+        MarginLeft = Origin(l);
+        MarginTop = Origin(t);
+        MarginRight = Math.Max(0, PageSize.GetWidth() - MarginLeft - Area(PageSize.GetWidth(), l, r));
+        MarginBottom = Math.Max(0, PageSize.GetHeight() - MarginTop - Area(PageSize.GetHeight(), t, b));
+    }
+
+    /// <summary>The PageSize constants are ISO sizes rounded to whole points (A4 = 595 x 842); Chrome uses the exact millimetres.</summary>
+    private static float ExactPaper(float pt)
+    {
+        foreach (var mm in new[] { 105f, 148, 176, 210, 250, 297, 353, 420, 594, 841, 1189 })
+            if (Math.Abs(mm * 72 / 25.4f - pt) < 0.75f) return mm * 72 / 25.4f;
+        return pt;
     }
 
     private void ApplyPageRules()
@@ -641,15 +671,20 @@ internal sealed class HtmlBuilder
     }
 
     /// <summary>Paragraph-level text properties: alignment, line height, indent, base font for empty lines.</summary>
+    private static readonly ParagraphOrphansControl CssOrphans = new(2);
+    private static readonly ParagraphWidowsControl CssWidows = new(2, int.MaxValue, false);
+
     private void ApplyTextProps<T>(T el, ComputedStyle st) where T : ElementPropertyContainer<T>
     {
+        // CSS orphans/widows (default 2): a paragraph never leaves a single line at the bottom or top of a page
+        el.SetProperty(Property.ORPHANS_CONTROL, int.TryParse(st.Get("orphans"), out var orphans) && orphans > 0 && orphans != 2 ? new ParagraphOrphansControl(orphans) : CssOrphans);
+        el.SetProperty(Property.WIDOWS_CONTROL, int.TryParse(st.Get("widows"), out var widows) && widows > 0 && widows != 2 ? new ParagraphWidowsControl(widows, int.MaxValue, false) : CssWidows);
         var align = (st.Get("text-align") ?? "left").ToLowerInvariant();
         el.SetTextAlignment(align switch { "center" => TextAlignment.CENTER, "right" or "end" => TextAlignment.RIGHT, "justify" => TextAlignment.JUSTIFIED, _ => TextAlignment.LEFT });
         var lh = st.Get("line-height") ?? "normal";
         if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.NORMAL, 1.2f));
-        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul));
-        else if (st.Percent("line-height") is float pct) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, pct / 100f));
-        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh));
+        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul) { Css = true });
+        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh) { Css = true });
         var (font, _, _, fallbacks) = FontFor(st);
         el.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
         if (st.Color("color") is { } col) el.SetFontColor(col);
@@ -736,7 +771,17 @@ internal sealed class HtmlBuilder
             case "img":
             {
                 var img = ImageOf(n, st, avail);
-                if (img != null) { ctx.P.Add(img); ctx.HasContent = true; ctx.LastSpace = false; }
+                if (img != null)
+                {
+                    // an inline image's margin box (negative margins too) is what sits on the line, like in a browser
+                    float M(string side) => st.Length("margin-" + side, avail) ?? 0;
+                    img.SetMargins(M("top"), M("right"), M("bottom"), M("left"));
+                    var va = st.Get("vertical-align");
+                    if (va is "top" or "text-top") img.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.TOP);
+                    else if (va is "bottom" or "text-bottom") img.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.BOTTOM);
+                    else if (va == "middle") img.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.MIDDLE);
+                    ctx.P.Add(img); ctx.HasContent = true; ctx.LastSpace = false;
+                }
                 else if (n.Attr("alt") is { Length: > 0 } alt) AddText(ctx, alt, st);
                 return;
             }
@@ -878,6 +923,8 @@ internal sealed class HtmlBuilder
         float indent = type == "none" ? 0 : Math.Min(Math.Max(padLeft, 6), 18 + st.FontSize * 0.5f);
         list.SetSymbolIndent(indent);
         list.SetListSymbolAlignment(HorizontalAlignment.RIGHT);
+        list.SymbolGapIsSpace = true;
+        if (type is "disc" or "circle" or "square") list.MarkerShape = type;
         list.SetMargins(st.Length("margin-top", avail) ?? 0, st.Length("margin-right", avail) ?? 0, st.Length("margin-bottom", avail) ?? 0,
             Math.Max(0, marginLeft + padLeft - indent));
         if (st.Color("background-color") is { } bg) list.SetBackgroundColor(bg);
@@ -888,15 +935,15 @@ internal sealed class HtmlBuilder
             var cs = Style(c);
             if (cs.Display == "none") continue;
             var item = new ListItem();
-            var blocks = c.Tag == "li" || cs.Display == "list-item" ? Blocks(c, cs, inner) : Block(c, cs, inner) ?? new List<IBlockElement>();
+            bool isItem = c.Tag == "li" || cs.Display == "list-item";
+            var blocks = isItem ? Blocks(c, cs, InnerWidth(cs, inner)) : Block(c, cs, inner) ?? new List<IBlockElement>();
             if (blocks.Count == 0) blocks.Add(new Paragraph(" ").SetMargin(0));
             if (blocks[0].GetOwnProperty(Property.MARGIN_TOP) is null) blocks[0].SetProperty(Property.MARGIN_TOP, 0f);
             foreach (var b in blocks) item.Add(b);
-            if (c.Tag == "li")
+            if (isItem)
             {
-                float mt = cs.Length("margin-top") ?? 0, mb = cs.Length("margin-bottom") ?? 0;
-                item.SetMargins(mt, 0, mb, 0);
-                if (cs.Color("background-color") is { } ib) item.SetBackgroundColor(ib);
+                // the li box (margins, padding, borders, background); the marker stays outside it, like Chrome
+                ApplyBox<Div>(item, cs, inner);
                 if (c.Id.Length > 0) item.SetDestination(c.Id);
             }
             list.Add(item);

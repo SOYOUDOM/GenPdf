@@ -23,7 +23,7 @@ namespace MiniPdf.Layout.Properties
         BACKGROUND, WIDTH, HEIGHT, MIN_HEIGHT, MAX_HEIGHT, HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT,
         KEEP_TOGETHER, KEEP_WITH_NEXT, FIRST_LINE_INDENT, DESTINATION, ACTION, OPACITY, FIXED_POSITION, ROTATION_ANGLE,
         SPLIT_CHARACTERS, BASE_DIRECTION, FONT_FALLBACK,
-        BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING
+        BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING, ORPHANS_CONTROL, WIDOWS_CONTROL
     }
 
     internal static class PropertyInfo
@@ -33,7 +33,8 @@ namespace MiniPdf.Layout.Properties
             Property.FONT, Property.FONT_SIZE, Property.FONT_COLOR, Property.FONT_OPACITY, Property.TEXT_ALIGNMENT, Property.LEADING,
             Property.CHARACTER_SPACING, Property.WORD_SPACING, Property.BOLD_SIMULATION, Property.ITALIC_SIMULATION,
             Property.UNDERLINE, Property.LINE_THROUGH, Property.HORIZONTAL_SCALING, Property.TEXT_RENDERING_MODE,
-            Property.STROKE_COLOR, Property.STROKE_WIDTH, Property.BASE_DIRECTION, Property.FONT_FALLBACK
+            Property.STROKE_COLOR, Property.STROKE_WIDTH, Property.BASE_DIRECTION, Property.FONT_FALLBACK,
+            Property.ORPHANS_CONTROL, Property.WIDOWS_CONTROL
         };
         public static bool IsInherited(Property p) => Inherited.Contains(p);
     }
@@ -70,8 +71,33 @@ namespace MiniPdf.Layout.Properties
         public int Type { get; }
         public float Value { get; }
         public Leading(int type, float value) { Type = type; Value = value; }
+        /// <summary>CSS line box geometry (HTML): rounded px ascent/descent, half-leading floored to whole px (Blink).</summary>
+        internal bool Css { get; init; }
         public int GetLeadingType() => Type;
         public float GetValue() => Value;
+    }
+
+    /// <summary>Minimum number of lines of a paragraph left at the bottom of a page before a page break (CSS <c>orphans</c>).</summary>
+    public sealed class ParagraphOrphansControl
+    {
+        private readonly int _min;
+        public ParagraphOrphansControl(int minOrphans) { _min = Math.Max(1, minOrphans); }
+        public int GetMinOrphans() => _min;
+    }
+
+    /// <summary>Minimum number of lines of a paragraph carried over to the next page (CSS <c>widows</c>).</summary>
+    public sealed class ParagraphWidowsControl
+    {
+        private readonly int _min, _maxMove;
+        private readonly bool _overflow;
+        /// <param name="minWidows">lines that must start the next page</param>
+        /// <param name="maxLinesToMove">at most this many extra lines are moved to the next page to satisfy it</param>
+        /// <param name="overflowParagraphOnViolation">kept for API compatibility; a paragraph is never clipped</param>
+        public ParagraphWidowsControl(int minWidows, int maxLinesToMove, bool overflowParagraphOnViolation)
+        { _min = Math.Max(1, minWidows); _maxMove = Math.Max(0, maxLinesToMove); _overflow = overflowParagraphOnViolation; }
+        public int GetMinWidows() => _min;
+        public int GetMaxLinesToMove() => _maxMove;
+        public bool IsOverflowOnWidowsViolation() => _overflow;
     }
 
     public sealed class Underline

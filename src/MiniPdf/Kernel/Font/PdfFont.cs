@@ -53,6 +53,8 @@ public abstract class PdfFont
     /// (hhea metrics, or OS/2 typo metrics when the font sets USE_TYPO_METRICS).
     /// </summary>
     internal virtual (float Ascent, float Descent, float LineGap) GetLineMetrics() => (GetAscent() / 1000f, -GetDescent() / 1000f, 0f);
+    /// <summary>x-height in em (CSS <c>vertical-align: middle</c>); 0.5 when the font does not tell.</summary>
+    internal virtual float GetXHeightRatio() => 0.5f;
     public abstract string GetFontName();
     public abstract bool ContainsGlyph(int codePoint);
     public virtual bool IsBold() => false;
@@ -104,6 +106,7 @@ public class PdfType1Font : PdfFont
     public override int GetAscent() => _m.Ascent;
     public override int GetDescent() => _m.Descent;
     public override int GetCapHeight() => _m.CapHeight;
+    internal override float GetXHeightRatio() => _m.XHeight > 0 ? _m.XHeight / 1000f : 0.5f;
     public override string GetFontName() => _m.Name;
 
     /// <summary>Line metrics of the fonts browsers substitute (Arial, Times New Roman, Courier New).</summary>
@@ -272,6 +275,7 @@ public class PdfType0Font : PdfFont
     public override int GetDescent() => _ttf.Descent;
     internal override (float Ascent, float Descent, float LineGap) GetLineMetrics() => (_ttf.Ascent / 1000f, -_ttf.Descent / 1000f, _ttf.LineGap / 1000f);
     public override int GetCapHeight() => _ttf.CapHeight;
+    internal override float GetXHeightRatio() => _ttf.XHeight > 0 ? _ttf.XHeight / 1000f : 0.5f;
     public override string GetFontName() => _ttf.PostScriptName;
     public override bool IsBold() => _ttf.WeightClass >= 600;
     public override bool IsItalic() => _ttf.ItalicAngle != 0;
@@ -360,6 +364,16 @@ public static class PdfFontFactory
     {
         return new PdfType0Font(new TrueTypeFont(fontProgram), subset);
     }
+
+    /// <summary>Creates font number <paramref name="ttcIndex"/> of a TrueType/OpenType collection (.ttc).</summary>
+    public static PdfFont CreateTtcFont(byte[] ttc, int ttcIndex, string encoding = PdfEncodings.IDENTITY_H,
+        EmbeddingStrategy strategy = EmbeddingStrategy.PREFER_EMBEDDED, bool subset = true) =>
+        new PdfType0Font(new TrueTypeFont(ttc, ttcIndex), subset);
+
+    /// <summary>Creates font number <paramref name="ttcIndex"/> of a TrueType/OpenType collection file.</summary>
+    public static PdfFont CreateTtcFont(string ttcPath, int ttcIndex, string encoding = PdfEncodings.IDENTITY_H,
+        EmbeddingStrategy strategy = EmbeddingStrategy.PREFER_EMBEDDED) =>
+        CreateTtcFont(File.ReadAllBytes(ttcPath), ttcIndex, encoding, strategy);
 
     /// <summary>Registers a font file under an alias for <see cref="CreateRegisteredFont"/>.</summary>
     private static readonly Dictionary<string, string> Registered = new(StringComparer.OrdinalIgnoreCase);

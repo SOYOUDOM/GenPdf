@@ -15,6 +15,7 @@ public class FontProvider
         public bool Bold, Italic, Standard;
         public int Weight = 400;
         public string? Path;
+        public int Index;                 // face index in a font collection (.ttc)
         public byte[]? Data;
         public string? StandardName;
         public PdfFont? Font;
@@ -22,6 +23,10 @@ public class FontProvider
 
     private readonly List<Face> _faces = new();
     private readonly Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
+    // families that only look roughly like a standard font (Verdana ~ Helvetica): used when the real font is not available
+    private readonly Dictionary<string, string> _approximations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<Face>> _systemFaces = new(StringComparer.OrdinalIgnoreCase);
+    private bool _systemFonts;
     private string _defaultFamily = "times";
 
     public FontProvider() { }
@@ -39,14 +44,30 @@ public class FontProvider
         Std("helvetica", StandardFonts.HELVETICA, StandardFonts.HELVETICA_BOLD, StandardFonts.HELVETICA_OBLIQUE, StandardFonts.HELVETICA_BOLDOBLIQUE);
         Std("times", StandardFonts.TIMES_ROMAN, StandardFonts.TIMES_BOLD, StandardFonts.TIMES_ITALIC, StandardFonts.TIMES_BOLDITALIC);
         Std("courier", StandardFonts.COURIER, StandardFonts.COURIER_BOLD, StandardFonts.COURIER_OBLIQUE, StandardFonts.COURIER_BOLDOBLIQUE);
-        foreach (var a in new[] { "sans-serif", "arial", "helvetica neue", "verdana", "tahoma", "segoe ui", "system-ui", "-apple-system", "roboto", "open sans", "calibri", "liberation sans", "dejavu sans" })
+        // metric-compatible families (and the CSS generic families) always use the standard fonts
+        foreach (var a in new[] { "sans-serif", "arial", "helvetica neue", "liberation sans", "arimo", "nimbus sans", "nimbus sans l" })
             _aliases.TryAdd(a, "helvetica");
-        foreach (var a in new[] { "serif", "times new roman", "georgia", "cambria", "garamond", "liberation serif", "dejavu serif" })
+        foreach (var a in new[] { "serif", "times new roman", "liberation serif", "tinos", "nimbus roman", "nimbus roman no9 l" })
             _aliases.TryAdd(a, "times");
-        foreach (var a in new[] { "monospace", "courier new", "consolas", "menlo", "monaco", "lucida console", "liberation mono", "dejavu sans mono", "ui-monospace" })
+        foreach (var a in new[] { "monospace", "courier new", "liberation mono", "cousine", "nimbus mono", "nimbus mono ps" })
             _aliases.TryAdd(a, "courier");
+        // other common families: the installed font when system fonts are enabled, else the closest standard font
+        foreach (var a in new[] { "verdana", "tahoma", "segoe ui", "system-ui", "-apple-system", "roboto", "open sans", "calibri", "dejavu sans", "trebuchet ms" })
+            _approximations.TryAdd(a, "helvetica");
+        foreach (var a in new[] { "georgia", "cambria", "garamond", "dejavu serif", "palatino linotype", "book antiqua" })
+            _approximations.TryAdd(a, "times");
+        foreach (var a in new[] { "consolas", "menlo", "monaco", "lucida console", "dejavu sans mono", "ui-monospace" })
+            _approximations.TryAdd(a, "courier");
         return this;
     }
+
+    /// <summary>
+    /// Lets CSS font-family names find the fonts installed on the machine (Windows, macOS and Linux font folders),
+    /// like a browser: "Khmer OS Muol Light" works when that font is installed. Only the font names are read
+    /// up front; a font file is loaded when a family asks for it. Registered fonts win over installed ones, and
+    /// installed fonts are not used as automatic fallbacks.
+    /// </summary>
+    public FontProvider AddSystemFonts() { _systemFonts = true; return this; }
 
     /// <summary>Registers a font file. The family/style come from the font, or from the arguments.</summary>
     public FontProvider AddFont(string path, string? family = null, bool? bold = null, bool? italic = null) =>
@@ -54,7 +75,16 @@ public class FontProvider
 
     public FontProvider AddFont(byte[] data, string? family = null, bool? bold = null, bool? italic = null, string? path = null)
     {
-        var ttf = new TrueTypeFont(data);
+        // a collection (.ttc) registers all of its fonts
+        int count = data.Length > 12 && data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f'
+            ? (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11] : 1;
+        for (int i = 0; i < Math.Clamp(count, 1, 256); i++) AddFace(data, i, family, bold, italic, path);
+        return this;
+    }
+
+    private void AddFace(byte[] data, int index, string? family, bool? bold, bool? italic, string? path)
+    {
+        var ttf = new TrueTypeFont(data, index);
         string sub = ttf.SubfamilyName.ToLowerInvariant();
         // like browsers, prefer the typographic family (name ID 16): "AIA Everest Medium" -> "AIA Everest"
         string fam = family ?? (ttf.TypographicFamilyName.Length > 0 ? ttf.TypographicFamilyName : ttf.FamilyName);
@@ -67,7 +97,7 @@ public class FontProvider
             Bold = bold ?? (weight >= 600 || sub.Contains("bold")),
             Italic = italic ?? (ttf.ItalicAngle != 0 || sub.Contains("italic") || sub.Contains("oblique")),
             Weight = weight,
-            Data = data, Path = path
+            Data = data, Path = path, Index = index
         };
         if (face.Bold && face.Weight < 600) face.Weight = 700;
         _faces.Add(face);
@@ -75,7 +105,6 @@ public class FontProvider
         _aliases.TryAdd(ttf.PostScriptName.ToLowerInvariant(), face.Family);
         if (ttf.FamilyName.Length > 0 && !ttf.FamilyName.Equals(face.Family, StringComparison.OrdinalIgnoreCase))
             _aliases.TryAdd(ttf.FamilyName.ToLowerInvariant(), face.Family);
-        return this;
     }
 
     /// <summary>Registers every .ttf/.otf/.ttc file of a folder (recursively).</summary>
@@ -102,8 +131,35 @@ public class FontProvider
     private PdfFont Load(Face f)
     {
         if (f.Font != null) return f.Font;
-        f.Font = f.Standard ? PdfFontFactory.CreateFont(f.StandardName!) : PdfFontFactory.CreateFont(f.Data!);
+        if (f.Standard) f.Font = PdfFontFactory.CreateFont(f.StandardName!);
+        else
+        {
+            f.Data ??= File.ReadAllBytes(f.Path!);
+            f.Font = PdfFontFactory.CreateTtcFont(f.Data, f.Index);
+        }
         return f.Font;
+    }
+
+    private List<Face> Registered(string family, out string resolved)
+    {
+        var fam = family;
+        for (int guard = 0; guard < 4 && !_faces.Any(f => f.Family == fam) && _aliases.TryGetValue(fam, out var target); guard++) fam = target;
+        resolved = fam;
+        var faces = _faces.Where(f => f.Family == fam).ToList();
+        // "AIA Everest" also finds faces registered as "AIA Everest Medium", "AIA Everest Bold" ... (fonts without name ID 16)
+        if (faces.Count == 0) faces = _faces.Where(f => f.Family.StartsWith(fam + " ", StringComparison.Ordinal)).ToList();
+        return faces;
+    }
+
+    private List<Face> Installed(string fam)
+    {
+        if (!_systemFonts) return new List<Face>();
+        if (!_systemFaces.TryGetValue(fam, out var faces))
+            _systemFaces[fam] = faces = SystemFonts.Find(fam).Select(e => new Face
+            {
+                Family = fam, Path = e.Path, Index = e.Index, Weight = e.Weight, Bold = e.Weight >= 600, Italic = e.Italic
+            }).ToList();
+        return faces;
     }
 
     /// <summary>Finds the best face of a family; tells whether bold / italic must be simulated.</summary>
@@ -111,10 +167,11 @@ public class FontProvider
     {
         simulateBold = simulateItalic = false;
         var fam = family.Trim().Trim('"', '\'').ToLowerInvariant();
-        for (int guard = 0; guard < 4 && !_faces.Any(f => f.Family == fam) && _aliases.TryGetValue(fam, out var target); guard++) fam = target;
-        var faces = _faces.Where(f => f.Family == fam).ToList();
-        // "AIA Everest" also finds faces registered as "AIA Everest Medium", "AIA Everest Bold" ... (fonts without name ID 16)
-        if (faces.Count == 0) faces = _faces.Where(f => f.Family.StartsWith(fam + " ", StringComparison.Ordinal)).ToList();
+        // registered fonts (and metric-compatible standard fonts), then installed fonts, then approximations
+        var faces = Registered(fam, out var resolved);
+        if (faces.Count == 0) faces = Installed(fam);
+        if (faces.Count == 0 && resolved != fam) faces = Installed(resolved);
+        if (faces.Count == 0 && _approximations.TryGetValue(fam, out var approx)) faces = Registered(approx, out _);
         if (faces.Count == 0) return null;
         var styled = faces.Where(f => f.Italic == italic).ToList();
         if (styled.Count == 0) styled = faces;
@@ -149,23 +206,15 @@ public class FontProvider
         _faces.Where(f => f.Standard && !f.Bold && !f.Italic).Select(Load);
 }
 
-/// <summary>A provider with the standard PDF fonts and optionally the operating system's fonts.</summary>
+/// <summary>
+/// A provider with the standard PDF fonts and, like a browser, the fonts installed on the machine
+/// (found by CSS family name, see <see cref="FontProvider.AddSystemFonts"/>).
+/// </summary>
 public class DefaultFontProvider : FontProvider
 {
-    public DefaultFontProvider(bool registerStandardPdfFonts = true, bool registerShippedFonts = false, bool registerSystemFonts = false)
+    public DefaultFontProvider(bool registerStandardPdfFonts = true, bool registerShippedFonts = false, bool registerSystemFonts = true)
     {
         if (registerStandardPdfFonts) AddStandardPdfFonts();
-        if (registerSystemFonts)
-        {
-            foreach (var dir in new[]
-            {
-                Environment.GetFolderPath(Environment.SpecialFolder.Fonts),
-                // Windows 10+: fonts installed "for current user only"
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts"),
-                "/usr/share/fonts", "/usr/local/share/fonts", "/Library/Fonts",
-                "/System/Library/Fonts", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".fonts")
-            })
-                if (!string.IsNullOrEmpty(dir)) AddDirectory(dir);
-        }
+        if (registerSystemFonts) AddSystemFonts();
     }
 }

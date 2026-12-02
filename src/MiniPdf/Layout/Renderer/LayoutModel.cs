@@ -17,12 +17,21 @@ internal sealed class LRow : LItem
     public float Height;
     public Action<DrawContext, float>? Draw;      // (ctx, yTop)
     public bool Spacer;
-    public bool Collapsible;                       // margins: dropped at the top of a page
+    public bool Collapsible;                       // margins: dropped at the top of a page after an unforced break
     public float Baseline = -1;                    // distance from top to the first baseline
     public List<LRow>? Header;                     // table header rows repeated after a page break
     public List<LRow>? Footer;                     // table footer rows drawn before a page break
     public float FooterHeight;
+    public LineGroup? Group;                       // the paragraph this line belongs to (orphans/widows control)
+    public int LineIndex;
     public static LRow Space(float h, bool collapsible = false) => new() { Height = h, Spacer = true, Collapsible = collapsible };
+}
+
+/// <summary>The line rows of one paragraph, for orphans/widows control.</summary>
+internal sealed class LineGroup
+{
+    public readonly List<LRow> Lines = new();
+    public int Orphans = 1, Widows = 1, MaxMove = int.MaxValue;
 }
 
 internal sealed class LBlockStart : LItem
@@ -105,7 +114,13 @@ internal sealed class DrawContext
     private readonly List<(long key, Action<PdfCanvas> draw)> _under = new();
     private long _seq;
 
+    /// <summary>When set (HTML), the top of the page area: text baselines are painted on whole CSS pixels below it (Chrome).</summary>
+    public float SnapTop = float.NaN;
+
     public DrawContext(PdfDocument pdf, PdfPage? page, PdfCanvas canvas) { Pdf = pdf; Page = page; Canvas = canvas; }
+
+    /// <summary>Rounds a y coordinate to whole CSS pixels below <see cref="SnapTop"/> (no-op when not snapping).</summary>
+    public float SnapY(float y) => float.IsNaN(SnapTop) ? y : SnapTop - MathF.Round((SnapTop - y) / 0.75f, MidpointRounding.AwayFromZero) * 0.75f;
 
     public long NextKey() => ++_seq;
     public void AddUnder(long key, Action<PdfCanvas> a) => _under.Add((key, a));
@@ -155,6 +170,9 @@ internal sealed class Paginator
     }
 
     private bool AtTop => Y >= Top - 0.01f;
+    // CSS fragmentation (and Chrome): margins at the top of a page are truncated after an unforced break only; at the
+    // start of the document and after a forced break (AreaBreak, CSS break-before: page) they are kept
+    private bool _keepTopMargins = true;
     public bool Static => _newPage == null;
 
     public void Place(IList<LItem> items)
@@ -189,7 +207,7 @@ internal sealed class Paginator
                     break;
                 }
                 case LPageBreak pb:
-                    if (!Static) Break(pb.Size, pb.ToLast);
+                    if (!Static) { Break(pb.Size, pb.ToLast); _keepTopMargins = true; }
                     break;
                 case LRow r:
                     PlaceRow(r);
@@ -198,13 +216,48 @@ internal sealed class Paginator
         }
     }
 
+    private LRow? _breakBefore;
+
+    /// <summary>
+    /// Orphans/widows: when the remaining lines of a paragraph do not fit, choose the line that starts the next page so
+    /// that at least <c>Orphans</c> lines stay here and <c>Widows</c> lines move on; else move the whole rest.
+    /// </summary>
+    private void PlanLines(LineGroup g, int start)
+    {
+        float avail = Y - Bottom + 0.01f, used = 0;
+        int fit = 0, rest = g.Lines.Count - start;
+        for (int i = start; i < g.Lines.Count && used + g.Lines[i].Height <= avail; i++) { used += g.Lines[i].Height; fit++; }
+        if (fit >= rest) return;
+        int keep = fit;
+        if (rest - keep < g.Widows && fit - (rest - g.Widows) <= g.MaxMove) keep = rest - g.Widows;
+        if (keep < g.Orphans) keep = AtTop ? fit : 0;
+        if (keep <= 0)
+        {
+            if (AtTop) return;
+            Break(null, false);
+            PlanLines(g, start);
+            return;
+        }
+        _breakBefore = g.Lines[start + keep];
+    }
+
     private void PlaceRow(LRow r)
     {
         if (r.Spacer)
         {
-            if (!Static && AtTop && r.Collapsible) return;
+            if (!Static && AtTop && r.Collapsible && !_keepTopMargins) return;
             Y -= Static ? r.Height : Math.Min(r.Height, Math.Max(0, Y - Bottom));
             return;
+        }
+        if (!Static && r.Group is { } g)
+        {
+            if (ReferenceEquals(r, _breakBefore))
+            {
+                _breakBefore = null;
+                if (!AtTop) Break(null, false);
+                PlanLines(g, r.LineIndex);
+            }
+            else if (r.LineIndex == 0) PlanLines(g, 0);
         }
         if (!Static && r.Height + r.FooterHeight > Y - Bottom + 0.01f && !AtTop)
         {
@@ -236,6 +289,7 @@ internal sealed class Paginator
         Ctx.FlushUnder();
         (Ctx, Top, Bottom) = _newPage(size, toLast);
         Y = Top;
+        _keepTopMargins = false;
         foreach (var o in _open) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = Ctx.NextKey(); }
     }
 

@@ -17,6 +17,8 @@ public sealed class TrueTypeFont
     /// <summary>Line gap (hhea, or OS/2 typo when USE_TYPO_METRICS is set), scaled to 1000.</summary>
     public int LineGap { get; private set; }
     public int CapHeight { get; private set; }
+    /// <summary>x-height (OS/2 sxHeight, version 2+; 0 when the font does not say), scaled to 1000.</summary>
+    public int XHeight { get; private set; }
     public int[] BBox { get; private set; } = new int[4];
     public float ItalicAngle { get; private set; }
     public bool IsFixedPitch { get; private set; }
@@ -30,11 +32,18 @@ public sealed class TrueTypeFont
     public int FsType { get; private set; }
     private int _indexToLocFormat;
 
-    public TrueTypeFont(byte[] data)
+    public TrueTypeFont(byte[] data) : this(data, 0) { }
+
+    /// <summary>Parses a .ttf/.otf font, or face <paramref name="ttcIndex"/> of a TrueType/OpenType collection (.ttc).</summary>
+    public TrueTypeFont(byte[] data, int ttcIndex)
     {
-        // TrueType collections: use the first font
         int baseOffset = 0;
-        if (data.Length > 12 && Encoding.ASCII.GetString(data, 0, 4) == "ttcf") baseOffset = (int)U32(data, 12);
+        if (data.Length > 12 && Encoding.ASCII.GetString(data, 0, 4) == "ttcf")
+        {
+            int faces = (int)U32(data, 8);
+            if (ttcIndex < 0 || ttcIndex >= faces) throw new ArgumentOutOfRangeException(nameof(ttcIndex), $"The collection has {faces} fonts.");
+            baseOffset = (int)U32(data, 12 + 4 * ttcIndex);
+        }
         Data = data;
         uint version = U32(data, baseOffset);
         if (version != 0x00010000 && version != 0x4F54544F && version != 0x74727565)
@@ -123,7 +132,7 @@ public sealed class TrueTypeFont
             // no hhea metrics: use the Windows ones (what browsers fall back to)
             Ascent = Scale(U16(Data, o + 74)); Descent = -Scale(U16(Data, o + 76)); LineGap = 0;
         }
-        if (version >= 2 && _tables["OS/2"].length >= 90) CapHeight = Scale(S16(Data, o + 88));
+        if (version >= 2 && _tables["OS/2"].length >= 90) { XHeight = Scale(S16(Data, o + 86)); CapHeight = Scale(S16(Data, o + 88)); }
     }
 
     private void ParseName()
