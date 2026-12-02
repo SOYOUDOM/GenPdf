@@ -308,6 +308,57 @@ if (khmerFont != null)
         Assert(simBold, "bold must be simulated when only a medium weight exists");
     });
 
+List<float> LineYs(byte[] pdf, int page = 1)
+{
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var strategy = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(page), strategy);
+    return strategy.GetChunks().Select(c => c.Y).Distinct().OrderByDescending(y => y).ToList();
+}
+float Pitch(List<float> ys, int i = 0) => ys[i] - ys[i + 1];
+
+Test("HTML: line-height normal follows the font metrics like Chrome (Arial 12px = 14px, Times 12px = 15px)", () =>
+{
+    var arial = LineYs(Html("<div style='font: 12px Arial'>A<br>B<br>C</div>"));
+    Assert(Math.Abs(Pitch(arial) - 14 * 0.75f) < 0.05 && Math.Abs(Pitch(arial, 1) - 14 * 0.75f) < 0.05, $"Arial pitch {Pitch(arial)}");
+    var times = LineYs(Html("<div style='font: 12px \"Times New Roman\"'>A<br>B<br>C</div>"));
+    Assert(Math.Abs(Pitch(times) - 15 * 0.75f) < 0.05, $"Times pitch {Pitch(times)}");
+});
+
+Test("HTML: collapsed borders take half their width inside each cell (rows as tall as in Chrome)", () =>
+{
+    const string td = "<td style='border-bottom: 1px solid #ccc; padding: 6px 4px; font: 13.3333px Arial'>";
+    var ys = LineYs(Html($"<table style='border-collapse: collapse'><tr>{td}A</td></tr><tr>{td}B</td></tr><tr>{td}C</td></tr></table>"));
+    // Chrome: 15px line + 12px padding + 0.5px + 0.5px border halves = 28px per row
+    Assert(Math.Abs(Pitch(ys) - 28 * 0.75f) < 0.05 && Math.Abs(Pitch(ys, 1) - 28 * 0.75f) < 0.05, $"row pitch {Pitch(ys)} / {Pitch(ys, 1)}");
+});
+
+Test("HTML: separate borders use border-spacing (default 2px, cellspacing, CSS)", () =>
+{
+    string T(string attrs) => $"<table {attrs}><tr><td style='padding:0;font:12px Arial'>A</td></tr><tr><td style='padding:0;font:12px Arial'>B</td></tr></table>";
+    Assert(Math.Abs(Pitch(LineYs(Html(T("")))) - 16 * 0.75f) < 0.05, "default spacing 2px");
+    Assert(Math.Abs(Pitch(LineYs(Html(T("cellspacing='0'")))) - 14 * 0.75f) < 0.05, "cellspacing=0");
+    Assert(Math.Abs(Pitch(LineYs(Html(T("style='border-spacing: 0 10px'")))) - 24 * 0.75f) < 0.05, "border-spacing 0 10px");
+    Assert(Math.Abs(Pitch(LineYs(Html(T("style='border-collapse: collapse; border-spacing: 10px'")))) - 14 * 0.75f) < 0.05, "collapse ignores spacing");
+});
+
+Test("Table: separate border model with border spacing (iText API)", () =>
+{
+    byte[] Build(bool separate) => Make(doc =>
+    {
+        var t = new Table(2).UseAllAvailableWidth();
+        if (separate) t.SetBorderCollapse(BorderCollapsePropertyValue.SEPARATE).SetHorizontalBorderSpacing(6).SetVerticalBorderSpacing(5);
+        foreach (var s in new[] { "a1", "b1", "a2", "b2" }) t.AddCell(new Cell().Add(new Paragraph(s)).SetBorder(new MiniPdf.Layout.Borders.SolidBorder(1)));
+        doc.Add(t);
+    });
+    var collapsed = LineYs(Build(false));
+    var separate = LineYs(Build(true));
+    // separate: 5pt spacing between the rows, and each cell keeps its whole 1pt borders instead of half of them
+    float extra = Pitch(separate) - Pitch(collapsed);
+    Assert(Math.Abs(extra - (5 + 1)) < 0.05, $"extra row pitch {extra}");
+    Assert(Text(Build(true)).Contains("b2"), "text");
+});
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {

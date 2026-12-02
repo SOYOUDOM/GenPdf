@@ -258,6 +258,14 @@ public class Table : BlockElement<Table>
     public Table(float[] pointColumnWidths, bool largeTable) : this(pointColumnWidths) { }
 
     public Table UseAllAvailableWidth() { UseAllWidth = true; return this; }
+    /// <summary>Border model: <see cref="BorderCollapsePropertyValue.COLLAPSE"/> (default; neighbouring cells share one line and
+    /// a cell reserves half of each border) or <see cref="BorderCollapsePropertyValue.SEPARATE"/> (every cell draws its own
+    /// borders inside its box, cells are separated by the border spacing).</summary>
+    public Table SetBorderCollapse(BorderCollapsePropertyValue collapse) => SetProperty(Property.BORDER_COLLAPSE, collapse);
+    /// <summary>Space between columns (and between the outer columns and the table edge) in the separate border model.</summary>
+    public Table SetHorizontalBorderSpacing(float spacing) => SetProperty(Property.HORIZONTAL_BORDER_SPACING, spacing);
+    /// <summary>Space between rows (and above the first / below the last row) in the separate border model.</summary>
+    public Table SetVerticalBorderSpacing(float spacing) => SetProperty(Property.VERTICAL_BORDER_SPACING, spacing);
     public Table SetSkipFirstHeader(bool skip) { SkipFirstHeader = skip; return this; }
     public Table SetSkipLastFooter(bool skip) { SkipLastFooter = skip; return this; }
     public int GetNumberOfColumns() => NumColumns;

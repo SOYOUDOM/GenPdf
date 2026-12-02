@@ -47,6 +47,12 @@ public abstract class PdfFont
     public virtual int GetCapHeight() => (int)(GetAscent() * 0.9);
     public float GetAscent(float fontSize) => GetAscent() * fontSize / 1000f;
     public float GetDescent(float fontSize) => GetDescent() * fontSize / 1000f;
+
+    /// <summary>
+    /// Ascent, descent (both positive) and line gap in em, as browsers use them for CSS <c>line-height: normal</c>
+    /// (hhea metrics, or OS/2 typo metrics when the font sets USE_TYPO_METRICS).
+    /// </summary>
+    internal virtual (float Ascent, float Descent, float LineGap) GetLineMetrics() => (GetAscent() / 1000f, -GetDescent() / 1000f, 0f);
     public abstract string GetFontName();
     public abstract bool ContainsGlyph(int codePoint);
     public virtual bool IsBold() => false;
@@ -99,6 +105,13 @@ public class PdfType1Font : PdfFont
     public override int GetDescent() => _m.Descent;
     public override int GetCapHeight() => _m.CapHeight;
     public override string GetFontName() => _m.Name;
+
+    /// <summary>Line metrics of the fonts browsers substitute (Arial, Times New Roman, Courier New).</summary>
+    internal override (float Ascent, float Descent, float LineGap) GetLineMetrics() =>
+        _m.Name.StartsWith("Helvetica") ? (1854 / 2048f, 434 / 2048f, 67 / 2048f)
+        : _m.Name.StartsWith("Times") ? (1825 / 2048f, 443 / 2048f, 87 / 2048f)
+        : _m.Name.StartsWith("Courier") ? (1705 / 2048f, 615 / 2048f, 0f)
+        : base.GetLineMetrics();
     public override bool IsBold() => _m.Bold;
     public override bool IsItalic() => _m.Italic;
     public override bool ContainsGlyph(int cp) => _m.Symbolic ? cp >= 32 && cp <= 126 : cp <= 0xFFFF && WinAnsi.FromUnicode((char)cp) >= 32;
@@ -257,6 +270,7 @@ public class PdfType0Font : PdfFont
 
     public override int GetAscent() => _ttf.Ascent;
     public override int GetDescent() => _ttf.Descent;
+    internal override (float Ascent, float Descent, float LineGap) GetLineMetrics() => (_ttf.Ascent / 1000f, -_ttf.Descent / 1000f, _ttf.LineGap / 1000f);
     public override int GetCapHeight() => _ttf.CapHeight;
     public override string GetFontName() => _ttf.PostScriptName;
     public override bool IsBold() => _ttf.WeightClass >= 600;

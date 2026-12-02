@@ -86,7 +86,7 @@ internal sealed class StyleResolver
 html, body, div, p, address, article, aside, blockquote, center, dd, details, dialog, dir, dl, dt, fieldset, figcaption, figure, footer, form,
 h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, main, menu, nav, ol, pre, section, summary, ul, picture, search { display: block }
 li { display: list-item }
-table { display: table } caption { display: table-caption; text-align: center }
+table { display: table; border-collapse: separate; border-spacing: 2px } caption { display: table-caption; text-align: center }
 thead { display: table-header-group } tbody { display: table-row-group } tfoot { display: table-footer-group }
 tr { display: table-row } td, th { display: table-cell } col { display: table-column } colgroup { display: table-column-group }
 head, script, style, title, meta, link, template, noscript, base, datalist, param, area, map { display: none }
@@ -112,7 +112,7 @@ ul, ol, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px }
 ul, menu, dir { list-style-type: disc } ol { list-style-type: decimal }
 ul ul, ol ul { list-style-type: circle } ul ul ul, ol ul ul, ul ol ul { list-style-type: square }
 li ul, li ol, ul ul, ol ol, ul ol, ol ul { margin-top: 0; margin-bottom: 0 }
-dl { margin-top: 1em; margin-bottom: 1em } dd { margin-left: 40px } dt { font-weight: bold }
+dl { margin-top: 1em; margin-bottom: 1em } dd { margin-left: 40px }
 hr { margin-top: 0.5em; margin-bottom: 0.5em; border-top: 1px solid #a0a0a0 }
 a:link, a[href] { color: #0000EE; text-decoration: underline }
 mark { background-color: yellow; color: black }
@@ -120,7 +120,7 @@ th { font-weight: bold; text-align: center }
 td, th { padding: 1px; vertical-align: middle }
 center { text-align: center }
 fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 1px solid #c0c0c0 }
-legend { font-weight: bold }
+legend { padding: 0 2px }
 ";
 
     private readonly List<(CssRule rule, int origin)> _rules = new();
@@ -200,6 +200,7 @@ legend { font-weight: bold }
             if (A("size") is { } s && int.TryParse(s.TrimStart('+'), out var sz))
                 yield return ("font-size", (s.StartsWith('+') ? 3 + sz : sz) switch { 1 => "x-small", 2 => "small", 3 => "medium", 4 => "large", 5 => "x-large", 6 => "xx-large", _ => "xxx-large" });
         }
+        if (n.Tag == "table" && A("cellspacing") is { } cellspacing) yield return ("border-spacing", Px(cellspacing));
         if (n.Tag == "table" && A("border") is { } border && int.TryParse(border, out var bw) && bw > 0)
             foreach (var x in Expand("border", $"{bw}px outset #808080")) yield return x;
         if (n.Tag is "td" or "th")

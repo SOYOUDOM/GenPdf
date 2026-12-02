@@ -151,6 +151,8 @@ internal static class LayoutEngine
         public Image? Img;
         public float ImgW, ImgH;
         public bool IsTab;
+        /// <summary>The font the style asked for when <see cref="Font"/> is a fallback (both count for line-height: normal).</summary>
+        public PdfFont? Primary;
         public Run Clone() => (Run)MemberwiseClone();
 
         public float Measure(string s)
@@ -270,6 +272,7 @@ internal static class LayoutEngine
     {
         var n = r.Clone();
         n.Text = text;
+        if (font != r.Font) n.Primary = r.Primary ?? r.Font;
         n.Font = font;
         return n;
     }
@@ -357,6 +360,9 @@ internal static class LayoutEngine
         return atoms;
     }
 
+    /// <summary>Rounds a length (in points) to whole CSS pixels, as browsers do with font metrics.</summary>
+    private static float RoundPx(float pt) => MathF.Floor(pt / 0.75f + 0.5f) * 0.75f;
+
     internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun)
     {
         var lines = new List<Line>();
@@ -430,6 +436,28 @@ internal static class LayoutEngine
                 maxSize = Math.Max(maxSize, r.Img != null ? 0 : r.Size);
             }
             if (maxSize == 0) maxSize = defaultSize;
+            if (leading.Type == Leading.NORMAL)
+            {
+                // CSS line-height: normal (Blink): the strut and every font used on the line contribute their rounded
+                // ascent + descent + line gap; the line box spans the highest and the lowest of them
+                float up = 0, down = 0;
+                void Add(float u, float d) { up = Math.Max(up, u); down = Math.Max(down, d); }
+                void AddFont(PdfFont f, float size, float rise)
+                {
+                    var (a, d, g) = f.GetLineMetrics();
+                    float A = RoundPx(a * size), D = RoundPx(d * size), G = RoundPx(g * size);
+                    Add(A + G / 2 + rise, D + G / 2 - rise);
+                }
+                if (defaultRun != null && defaultRun.Img == null) AddFont(defaultRun.Font, defaultRun.Size, 0);
+                foreach (var r in used)
+                {
+                    if (r.Img != null) { Add(r.ImgH + r.Rise, -r.Rise); continue; }
+                    AddFont(r.Font, r.Size, r.Rise);
+                    if (r.Primary != null) AddFont(r.Primary, r.Size, r.Rise);
+                }
+                l.Ascent = asc; l.Descent = desc; l.Height = up + down; l.Baseline = up;
+                continue;
+            }
             bool hasImage = l.Atoms.Any(x => x.R.Img != null);
             float h = leading.Type == Leading.FIXED ? leading.Value : leading.Value * maxSize;
             if (hasImage) h = Math.Max(h, asc - desc + maxSize * (leading.Value - 1));
@@ -718,26 +746,104 @@ internal static class LayoutEngine
         public float ContentHeight, Height;
         public Ctx Ctx = null!;
         public float PT, PB, BT, BB, BL, BR, PL, PR;
+        public bool Separate;
+    }
+
+    /// <summary>
+    /// Border widths every cell reserves inside its box. Separate model: the cell's own borders. Collapsed model
+    /// (CSS 2.1 17.6.2, iText): each edge is shared with the neighbouring cell, the wider border wins and both
+    /// sides reserve half of it; at the table edge the other half lies in the table box.
+    /// </summary>
+    private static Dictionary<Cell, (float T, float R, float B, float L)> BorderInsets(Table t, Ctx c, bool separate)
+    {
+        var res = new Dictionary<Cell, (float T, float R, float B, float L)>();
+        var placed = new List<(Cell cell, int row, int rowEnd, int col, int colEnd, float t, float r, float b, float l)>();
+        int offset = 0;
+        foreach (var sec in new[] { t.Header, t.Body, t.Footer })
+        {
+            if (sec.Count == 0) continue;
+            foreach (var cell in sec)
+            {
+                var cc = c.Child(cell);
+                float W(Property p) => (cc.Own(p) as Border)?.GetWidth() ?? 0;
+                placed.Add((cell, offset + cell.Row, offset + cell.Row + cell.GetRowspan(), cell.Col, Math.Min(t.NumColumns, cell.Col + t.EffectiveColspan[cell]),
+                    W(Property.BORDER_TOP), W(Property.BORDER_RIGHT), W(Property.BORDER_BOTTOM), W(Property.BORDER_LEFT)));
+            }
+            offset += sec.Max(cl => cl.Row + cl.GetRowspan());
+        }
+        if (separate)
+        {
+            foreach (var p in placed) res[p.cell] = (p.t, p.r, p.b, p.l);
+            return res;
+        }
+        // occupancy grid for neighbour lookups (header, body and footer rows stacked)
+        var grid = new int[offset, t.NumColumns];
+        for (int i = 0; i < placed.Count; i++)
+            for (int r = placed[i].row; r < placed[i].rowEnd && r < offset; r++)
+                for (int k = placed[i].col; k < placed[i].colEnd; k++) grid[r, k] = i + 1;
+        foreach (var p in placed)
+        {
+            float top = p.t, bottom = p.b, left = p.l, right = p.r;
+            for (int k = p.col; k < p.colEnd; k++)
+            {
+                if (p.row > 0 && grid[p.row - 1, k] is int a and > 0) top = Math.Max(top, placed[a - 1].b);
+                if (p.rowEnd < offset && grid[p.rowEnd, k] is int b and > 0) bottom = Math.Max(bottom, placed[b - 1].t);
+            }
+            for (int r = p.row; r < p.rowEnd && r < offset; r++)
+            {
+                if (p.col > 0 && grid[r, p.col - 1] is int a and > 0) left = Math.Max(left, placed[a - 1].r);
+                if (p.colEnd < t.NumColumns && grid[r, p.colEnd] is int b and > 0) right = Math.Max(right, placed[b - 1].l);
+            }
+            res[p.cell] = (top / 2, right / 2, bottom / 2, left / 2);
+        }
+        return res;
     }
 
     private static List<LItem> LayoutTable(Table t, Ctx c, float x, float width)
     {
         float ml = c.OwnF(Property.MARGIN_LEFT), mr = c.OwnF(Property.MARGIN_RIGHT);
         float avail = Math.Max(1, width - ml - mr);
-        var widths = ResolveColumns(t, c, avail);
-        float tableW = widths.Sum();
+        int n = t.NumColumns;
+        bool separate = c.Own(Property.BORDER_COLLAPSE) is BorderCollapsePropertyValue.SEPARATE;
+        float hs = separate ? c.OwnF(Property.HORIZONTAL_BORDER_SPACING) : 0, vs = separate ? c.OwnF(Property.VERTICAL_BORDER_SPACING) : 0;
+        // collapsed borders: the outer halves of the edge cells' borders lie inside the table box (CSS, iText)
+        float outerT = 0, outerB = 0, outerL = 0, outerR = 0;
+        if (!separate)
+        {
+            var sections = new[] { t.Header, t.Body, t.Footer }.Where(s => s.Count > 0).ToList();
+            float Half(Cell cell, Property p) => ((c.Child(cell).Own(p) as Border)?.GetWidth() ?? 0) / 2;
+            foreach (var cell in sections.SelectMany(s => s))
+            {
+                if (cell.Col == 0) outerL = Math.Max(outerL, Half(cell, Property.BORDER_LEFT));
+                if (cell.Col + t.EffectiveColspan[cell] >= n) outerR = Math.Max(outerR, Half(cell, Property.BORDER_RIGHT));
+            }
+            if (sections.Count > 0)
+            {
+                foreach (var cell in sections[0].Where(cl => cl.Row == 0)) outerT = Math.Max(outerT, Half(cell, Property.BORDER_TOP));
+                var lastSec = sections[^1];
+                int lastRow = lastSec.Max(cl => cl.Row + cl.GetRowspan());
+                foreach (var cell in lastSec.Where(cl => cl.Row + cl.GetRowspan() >= lastRow)) outerB = Math.Max(outerB, Half(cell, Property.BORDER_BOTTOM));
+            }
+        }
+        // space inside the table box that belongs to no column; in the separate model (HTML) the table width is its border box
+        float reserved = separate ? hs * (n + 1) : outerL + outerR;
+        float inset = reserved + (separate ? FrameExtra(c) : 0);
+        var insets = BorderInsets(t, c, separate);
+        var widths = ResolveColumns(t, c, avail, inset, separate, insets);
+        float colsW = widths.Sum();
         return Frame(c, x, width, (ix, iw) =>
         {
-            float[] colX = new float[widths.Length + 1];
-            colX[0] = ix;
-            float scale = tableW > 0 ? iw / tableW : 1;
-            for (int i = 0; i < widths.Length; i++) colX[i + 1] = colX[i] + widths[i] * scale;
+            float scale = colsW > 0 ? Math.Max(0, iw - reserved) / colsW : 1;
+            float[] colL = new float[n], colR = new float[n];
+            float cx = ix + (separate ? hs : outerL);
+            for (int i = 0; i < n; i++) { colL[i] = cx; colR[i] = cx + widths[i] * scale; cx = colR[i] + hs; }
 
-            var header = LayoutSection(t, t.Header, c, colX);
-            var footer = LayoutSection(t, t.Footer, c, colX);
-            var body = LayoutSection(t, t.Body, c, colX);
+            var header = LayoutSection(t, t.Header, c, colL, colR, separate, vs, insets);
+            var footer = LayoutSection(t, t.Footer, c, colL, colR, separate, vs, insets);
+            var body = LayoutSection(t, t.Body, c, colL, colR, separate, vs, insets);
             float footerH = footer.Sum(r => r.Height);
             var rows = new List<LItem>();
+            if (outerT > 0) rows.Add(LRow.Space(outerT));
             if (!t.SkipFirstHeader) rows.AddRange(header);
             foreach (var r in body)
             {
@@ -746,8 +852,9 @@ internal static class LayoutEngine
                 rows.Add(r);
             }
             if (!t.SkipLastFooter) rows.AddRange(footer);
+            if (vs + outerB > 0) rows.Add(LRow.Space(vs + outerB));
             return rows;
-        }, forcedWidth: tableW + FrameExtra(c));
+        }, forcedWidth: colsW + reserved + FrameExtra(c));
     }
 
     /// <summary>Horizontal border + padding of a block (added to a table's column sum).</summary>
@@ -755,10 +862,13 @@ internal static class LayoutEngine
         c.OwnF(Property.PADDING_LEFT) + c.OwnF(Property.PADDING_RIGHT) +
         ((c.Own(Property.BORDER_LEFT) as Border)?.GetWidth() ?? 0) + ((c.Own(Property.BORDER_RIGHT) as Border)?.GetWidth() ?? 0);
 
-    private static float[] ResolveColumns(Table t, Ctx c, float avail)
+    /// <param name="inset">width inside the table box that is not available to columns (border spacing, outer half borders, ...)</param>
+    private static float[] ResolveColumns(Table t, Ctx c, float avail, float inset, bool separate, Dictionary<Cell, (float T, float R, float B, float L)> insets)
     {
         int n = t.NumColumns;
-        float? tableW = c.Own(Property.WIDTH) is UnitValue uw ? Math.Min(uw.Resolve(avail), avail * 4) : null;
+        float? tableW = c.Own(Property.WIDTH) is UnitValue uw ? Math.Max(1, Math.Min(uw.Resolve(avail), avail * 4) - inset) : null;
+        avail = Math.Max(1, avail - inset);
+        float spanGap = separate ? c.OwnF(Property.HORIZONTAL_BORDER_SPACING) : 0;
         if (t.ColumnWidths != null)
         {
             bool anyPercent = t.ColumnWidths.Any(u => u.IsPercentValue());
@@ -781,7 +891,8 @@ internal static class LayoutEngine
         {
             if (t.EffectiveColspan[cell] != 1) continue;
             var cc = c.Child(cell);
-            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + ((cc.Own(Property.BORDER_LEFT) as Border)?.GetWidth() ?? 0) + ((cc.Own(Property.BORDER_RIGHT) as Border)?.GetWidth() ?? 0);
+            var bi = insets[cell];
+            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + bi.L + bi.R;
             float cmax = 0, cmin = 0;
             foreach (var ch in cell.Children)
             {
@@ -811,14 +922,16 @@ internal static class LayoutEngine
             int span = t.EffectiveColspan[cell];
             if (span <= 1) continue;
             var cc = c.Child(cell);
-            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + ((cc.Own(Property.BORDER_LEFT) as Border)?.GetWidth() ?? 0) + ((cc.Own(Property.BORDER_RIGHT) as Border)?.GetWidth() ?? 0);
+            var bi = insets[cell];
+            float pad = cc.OwnF(Property.PADDING_LEFT) + cc.OwnF(Property.PADDING_RIGHT) + bi.L + bi.R;
             float cmax = 0, cmin = 0;
             foreach (var ch in cell.Children.OfType<Paragraph>())
             {
                 var chc = cc.Child(ch);
                 cmax = Math.Max(cmax, UnwrappedWidth(ch, chc)); cmin = Math.Max(cmin, MinWordWidth(ch, chc));
             }
-            cmax += pad + 0.5f; cmin += pad + 0.5f;
+            float gaps = (span - 1) * spanGap; // spacing between the spanned columns belongs to the cell
+            cmax += pad + 0.5f - gaps; cmin += pad + 0.5f - gaps;
             int from = cell.Col, to = Math.Min(n, cell.Col + span);
             float smax = 0, smin = 0;
             for (int k = from; k < to; k++) { smax += max[k]; smin += min[k]; }
@@ -923,20 +1036,21 @@ internal static class LayoutEngine
         return calc;
     }
 
-    private static List<LRow> LayoutSection(Table t, List<Cell> cells, Ctx tc, float[] colX)
+    private static List<LRow> LayoutSection(Table t, List<Cell> cells, Ctx tc, float[] colL, float[] colR, bool separate, float vs,
+        Dictionary<Cell, (float T, float R, float B, float L)> insets)
     {
         var result = new List<LRow>();
         if (cells.Count == 0) return result;
         int rowCount = cells.Max(cl => cl.Row + cl.GetRowspan());
+        int n = colL.Length;
         var layouts = new List<CellLayout>();
         foreach (var cell in cells)
         {
             var cc = tc.Child(cell);
-            var L = new CellLayout { Cell = cell, Row = cell.Row, Col = cell.Col, RowSpan = cell.GetRowspan(), ColSpan = t.EffectiveColspan[cell], Ctx = cc };
+            var L = new CellLayout { Cell = cell, Row = cell.Row, Col = cell.Col, RowSpan = cell.GetRowspan(), ColSpan = t.EffectiveColspan[cell], Ctx = cc, Separate = separate };
             L.PT = cc.OwnF(Property.PADDING_TOP); L.PB = cc.OwnF(Property.PADDING_BOTTOM); L.PL = cc.OwnF(Property.PADDING_LEFT); L.PR = cc.OwnF(Property.PADDING_RIGHT);
-            L.BT = (cc.Own(Property.BORDER_TOP) as Border)?.GetWidth() ?? 0; L.BB = (cc.Own(Property.BORDER_BOTTOM) as Border)?.GetWidth() ?? 0;
-            L.BL = (cc.Own(Property.BORDER_LEFT) as Border)?.GetWidth() ?? 0; L.BR = (cc.Own(Property.BORDER_RIGHT) as Border)?.GetWidth() ?? 0;
-            float cx = colX[L.Col], cw = colX[Math.Min(colX.Length - 1, L.Col + L.ColSpan)] - cx;
+            (L.BT, L.BR, L.BB, L.BL) = insets[cell];
+            float cx = colL[L.Col], cw = colR[Math.Min(n - 1, L.Col + L.ColSpan - 1)] - cx;
             float innerX = cx + L.BL + L.PL, innerW = Math.Max(1, cw - L.BL - L.BR - L.PL - L.PR);
             foreach (var ch in cell.Children) L.Content.AddRange(LayoutBlock(ch, cc, innerX, innerW));
             ComputeTotals(L.Content);
@@ -949,7 +1063,7 @@ internal static class LayoutEngine
         foreach (var L in layouts.Where(l => l.RowSpan > 1).OrderBy(l => l.RowSpan))
         {
             int last = Math.Min(rowCount, L.Row + L.RowSpan) - 1;
-            float sum = 0;
+            float sum = (last - L.Row) * vs;
             for (int r = L.Row; r <= last; r++) sum += heights[r];
             if (L.Height > sum) heights[last] += L.Height - sum;
         }
@@ -969,10 +1083,11 @@ internal static class LayoutEngine
             }
             int s0 = gStart, e0 = gEnd;
             var groupCells = layouts.Where(l => l.Row >= s0 && l.Row <= e0).ToList();
+            // every row is preceded by the vertical border spacing (separate model)
+            var rowTop = new float[e0 - s0 + 1];
+            var rowBottom = new float[e0 - s0 + 1];
             float gh = 0;
-            var rowTop = new float[e0 - s0 + 2];
-            for (int r = s0; r <= e0; r++) { rowTop[r - s0] = gh; gh += heights[r]; }
-            rowTop[e0 - s0 + 1] = gh;
+            for (int r = s0; r <= e0; r++) { gh += vs; rowTop[r - s0] = gh; gh += heights[r]; rowBottom[r - s0] = gh; }
             result.Add(new LRow
             {
                 Height = gh,
@@ -982,8 +1097,8 @@ internal static class LayoutEngine
                     {
                         float cTop = top - rowTop[L.Row - s0];
                         int lastRow = Math.Min(e0, L.Row + L.RowSpan - 1);
-                        float cBottom = top - rowTop[lastRow - s0 + 1];
-                        float cx = colX[L.Col], cw = colX[Math.Min(colX.Length - 1, L.Col + L.ColSpan)] - cx;
+                        float cBottom = top - rowBottom[lastRow - s0];
+                        float cx = colL[L.Col], cw = colR[Math.Min(n - 1, L.Col + L.ColSpan - 1)] - cx;
                         DrawCell(ctx, L, cx, cw, cTop, cBottom);
                     }
                 }
@@ -1008,6 +1123,7 @@ internal static class LayoutEngine
         else if (va == VerticalAlignment.BOTTOM) offset = innerH - L.ContentHeight;
         var pg = new Paginator(ctx, top - L.BT - L.PT - Math.Max(0, offset), bottom, null);
         pg.Place(L.Content);
-        deco.DrawCollapsedBorders(ctx.Canvas, top, bottom);
+        if (L.Separate) deco.DrawBorders(ctx.Canvas, top, bottom, true, true);
+        else deco.DrawCollapsedBorders(ctx.Canvas, top, bottom);
     }
 }

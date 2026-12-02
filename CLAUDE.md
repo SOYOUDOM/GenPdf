@@ -19,7 +19,7 @@ dotnet run --project samples/MiniPdf.Demo -- ./output 13_HtmlShowcase   # run se
 dotnet run --project tests/MiniPdf.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/MiniPdf.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
 dotnet run --project tools/HtmlToPdf -- in.html out.pdf [font.ttf ...]      # HTML CLI
-tools/html-compare.sh file.html          # MiniPdf vs Chrome print-to-PDF, rasterized to html-compare/*.png
+tools/html-compare.sh file.html [font.ttf ...]   # MiniPdf vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
 Tests are a plain console app (`tests/MiniPdf.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
@@ -51,7 +51,11 @@ no test framework package. Add new tests there.
   `Paginator` places them; backgrounds of blocks that split across pages go to an "under" content stream.
   Properties resolve own → style → parent (if inherited) → element default (`Ctx`). Margins/paddings are boxed `float`s.
   `Paragraph` defaults: margins 4pt, leading ×1.35. `Cell` defaults: padding 2, solid 0.5 black border.
-  Table cells draw **collapsed** borders (centred on cell edges). Table rows never split across pages (whole rows move).
+  Tables default to **collapsed** borders (centred on cell edges; each shared edge takes the wider border and both cells
+  reserve half of it, the outer halves lie inside the table box – CSS 2.1 17.6.2 / iText). `SetBorderCollapse(SEPARATE)` +
+  `SetHorizontalBorderSpacing/SetVerticalBorderSpacing`: cells draw their whole borders inside their box, spacing between them.
+  `Leading.NORMAL` = per-font ascent+descent+lineGap, each rounded to whole CSS px (Blink), union over the fonts of the line.
+  Table rows never split across pages (whole rows move).
 - **Fonts/shaping**: `PdfType0Font.GetWidth(string)` and `PdfCanvas.ShowText` shape automatically when text contains Khmer;
   output is a positioned `TJ` wrapped in `/Span <</ActualText ...>> BDC ... EMC`. Shape results are cached per string.
   Khmer line breaking = syllable boundaries (`TextBreaking.KhmerLineBreaking`). Font fallback: `SetFontFallback(...)` (inherited).
@@ -60,6 +64,8 @@ no test framework package. Add new tests there.
   Sibling + parent/first-child vertical margins collapse. Flex rows and grid columns are approximated by borderless tables.
   `@page` size/margins and margin boxes (`counter(page)`, `counter(pages)`, `counter(page, khmer)`) are drawn in an END_PAGE handler.
   All registered `FontProvider` fonts are appended as fallbacks (so Khmer works even with `font-family: Arial`).
+  Chrome print defaults are mirrored: 1cm page margins, shrink-to-fit of over-wide content, `line-height: normal` from font
+  metrics, UA `table { border-collapse: separate; border-spacing: 2px }` (`cellspacing` attribute supported).
 
 ## Shaping engine – lessons that must not regress
 The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz 11 with **0 differences** on 8 fonts

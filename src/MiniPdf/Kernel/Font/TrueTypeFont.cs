@@ -14,6 +14,8 @@ public sealed class TrueTypeFont
     public int NumGlyphs { get; private set; }
     public int Ascent { get; private set; }      // scaled to 1000
     public int Descent { get; private set; }     // scaled to 1000 (negative)
+    /// <summary>Line gap (hhea, or OS/2 typo when USE_TYPO_METRICS is set), scaled to 1000.</summary>
+    public int LineGap { get; private set; }
     public int CapHeight { get; private set; }
     public int[] BBox { get; private set; } = new int[4];
     public float ItalicAngle { get; private set; }
@@ -80,6 +82,7 @@ public sealed class TrueTypeFont
         int o = Table("hhea");
         Ascent = Scale(S16(Data, o + 4));
         Descent = Scale(S16(Data, o + 6));
+        LineGap = Scale(S16(Data, o + 8));
         _numHMetrics = U16(Data, o + 34);
     }
 
@@ -114,7 +117,12 @@ public sealed class TrueTypeFont
         WeightClass = U16(Data, o + 4);
         FsType = U16(Data, o + 8);
         int typoAsc = S16(Data, o + 68), typoDesc = S16(Data, o + 70);
-        if ((U16(Data, o + 62) & 0x80) != 0 && typoAsc != 0) { Ascent = Scale(typoAsc); Descent = Scale(typoDesc); } // USE_TYPO_METRICS
+        if ((U16(Data, o + 62) & 0x80) != 0 && typoAsc != 0) { Ascent = Scale(typoAsc); Descent = Scale(typoDesc); LineGap = Scale(S16(Data, o + 72)); } // USE_TYPO_METRICS
+        else if (Ascent == 0 && Descent == 0 && _tables["OS/2"].length >= 78)
+        {
+            // no hhea metrics: use the Windows ones (what browsers fall back to)
+            Ascent = Scale(U16(Data, o + 74)); Descent = -Scale(U16(Data, o + 76)); LineGap = 0;
+        }
         if (version >= 2 && _tables["OS/2"].length >= 90) CapHeight = Scale(S16(Data, o + 88));
     }
 

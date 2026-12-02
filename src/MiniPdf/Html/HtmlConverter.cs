@@ -40,7 +40,7 @@ public class ConverterProperties
     public ConverterProperties SetAllowRemoteResources(bool allow) { AllowRemote = allow; return this; }
     /// <summary>Page size when the CSS has no @page size (default A4).</summary>
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
-    /// <summary>Page margin in points when the CSS has no @page margin (default 36pt = 0.5in).</summary>
+    /// <summary>Page margin in points when the CSS has no @page margin (default 1cm = 28.35pt, like Chrome's print-to-PDF).</summary>
     public ConverterProperties SetDefaultMargin(float points) { Margin = points; return this; }
     internal bool ShrinkToFit = true;
     /// <summary>
@@ -149,7 +149,9 @@ internal sealed class HtmlBuilder
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     public PageSize PageSize = PageSize.A4;
-    public float MarginTop = 36, MarginRight = 36, MarginBottom = 36, MarginLeft = 36;
+    /// <summary>Chrome's default print margin: 1cm.</summary>
+    internal const float DefaultMargin = 72f / 2.54f;
+    public float MarginTop = DefaultMargin, MarginRight = DefaultMargin, MarginBottom = DefaultMargin, MarginLeft = DefaultMargin;
     public string? Title;
     public readonly List<(string, string)> Meta = new();
     private readonly Dictionary<string, List<CssDeclaration>> _marginBoxes = new();
@@ -644,7 +646,7 @@ internal sealed class HtmlBuilder
         var align = (st.Get("text-align") ?? "left").ToLowerInvariant();
         el.SetTextAlignment(align switch { "center" => TextAlignment.CENTER, "right" or "end" => TextAlignment.RIGHT, "justify" => TextAlignment.JUSTIFIED, _ => TextAlignment.LEFT });
         var lh = st.Get("line-height") ?? "normal";
-        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, 1.2f));
+        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.NORMAL, 1.2f));
         else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul));
         else if (st.Percent("line-height") is float pct) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, pct / 100f));
         else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh));
@@ -1049,6 +1051,14 @@ internal sealed class HtmlBuilder
                 if (right && br != null) cell.SetBorderRight(Wider(Own(Property.BORDER_RIGHT), br)!);
             }
             if (edgeCells.Count > 0) table.SetBorder(Border.NO_BORDER);
+        }
+        else
+        {
+            // separate border model (CSS default): cells keep their own borders and are border-spacing apart
+            var parts = (st.Get("border-spacing") ?? "0").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            float Spacing(string v) => Math.Max(0, CssValues.Length(v, st.FontSize, st.RootFontSize, out _) ?? 0);
+            float hsp = parts.Length > 0 ? Spacing(parts[0]) : 0, vsp = parts.Length > 1 ? Spacing(parts[1]) : hsp;
+            table.SetBorderCollapse(BorderCollapsePropertyValue.SEPARATE).SetHorizontalBorderSpacing(hsp).SetVerticalBorderSpacing(vsp);
         }
         ApplyTextProps(table, st);
         if (st.Get("page-break-inside") == "avoid") table.SetKeepTogether(true);

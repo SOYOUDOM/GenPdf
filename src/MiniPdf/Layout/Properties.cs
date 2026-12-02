@@ -9,6 +9,8 @@ namespace MiniPdf.Layout.Properties
     public enum AreaBreakType { NEXT_PAGE, LAST_PAGE }
     public enum ListNumberingType { DECIMAL, DECIMAL_LEADING_ZERO, ROMAN_LOWER, ROMAN_UPPER, ENGLISH_LOWER, ENGLISH_UPPER, GREEK_LOWER, GREEK_UPPER }
     public enum BaseDirection { NO_BIDI, LEFT_TO_RIGHT }
+    /// <summary>Table border model: collapsed (neighbouring cells share one border line) or separate (CSS <c>border-collapse</c>).</summary>
+    public enum BorderCollapsePropertyValue { COLLAPSE, SEPARATE }
 
     public enum Property
     {
@@ -20,7 +22,8 @@ namespace MiniPdf.Layout.Properties
         BORDER_TOP, BORDER_RIGHT, BORDER_BOTTOM, BORDER_LEFT, BORDER_RADIUS,
         BACKGROUND, WIDTH, HEIGHT, MIN_HEIGHT, MAX_HEIGHT, HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT,
         KEEP_TOGETHER, KEEP_WITH_NEXT, FIRST_LINE_INDENT, DESTINATION, ACTION, OPACITY, FIXED_POSITION, ROTATION_ANGLE,
-        SPLIT_CHARACTERS, BASE_DIRECTION, FONT_FALLBACK
+        SPLIT_CHARACTERS, BASE_DIRECTION, FONT_FALLBACK,
+        BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING
     }
 
     internal static class PropertyInfo
@@ -62,6 +65,8 @@ namespace MiniPdf.Layout.Properties
     public sealed class Leading
     {
         public const int FIXED = 1, MULTIPLIED = 2;
+        /// <summary>Line height from the fonts' ascent, descent and line gap, like CSS <c>line-height: normal</c> (value ignored).</summary>
+        public const int NORMAL = 3;
         public int Type { get; }
         public float Value { get; }
         public Leading(int type, float value) { Type = type; Value = value; }
