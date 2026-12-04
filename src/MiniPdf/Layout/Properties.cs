@@ -73,6 +73,11 @@ namespace MiniPdf.Layout.Properties
         public Leading(int type, float value) { Type = type; Value = value; }
         /// <summary>CSS line box geometry (HTML): rounded px ascent/descent, half-leading floored to whole px (Blink).</summary>
         internal bool Css { get; init; }
+        /// <summary>
+        /// iText pdfHTML line boxes: every text chunk (fallback fonts included) and the strut are line-height tall with
+        /// symmetric, unrounded half-leading; <c>normal</c> = max(1.15 × font size, ascent + descent).
+        /// </summary>
+        internal bool PdfHtml { get; init; }
         public int GetLeadingType() => Type;
         public float GetValue() => Value;
     }

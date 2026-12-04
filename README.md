@@ -87,7 +87,7 @@ dotnet run --project tests/MiniPdf.Tests -- C:\some\pdfs [pwd] # also reads/extr
 | | `Image` element: scaling, auto-scale, alignment, rotation, opacity, inline images, fixed position | ✅ (oversized images are shrunk to the available width) |
 | | `SetFixedPosition`, `ShowTextAligned` (with rotation), layout `Canvas` | ✅ |
 | | Named destinations, internal links, bookmarks (outline tree) | ✅ |
-| | Khmer line breaking | ✅ between syllables (default) or only at spaces / U+200B; no dictionary-based word breaking |
+| | Khmer line breaking | ✅ between dictionary words like Chrome/iText (ICU algorithm + word list, default), between syllables, or only at spaces / U+200B |
 | | Hyphenation, floats, flex/grid, columns, `Style` inheritance | ❌ / ❌ / ❌ / ❌ / ✅ `Style` |
 | | Right-to-left / bidi text | ❌ |
 | **Annotations** | Link, text (sticky note), free text, square/circle, highlight/underline/strike-out | ✅ |
@@ -129,6 +129,14 @@ HtmlConverter.ConvertToPdf(htmlString, writer, props);
 // or keep the Document open to add more content, or get layout elements only
 Document doc = HtmlConverter.ConvertToDocument(htmlString, pdfDocument, props);
 IList<IBlockElement> elements = HtmlConverter.ConvertToElements(htmlString, props);
+```
+
+**Chrome or pdfHTML layout.** By default the converter imitates Chrome's "Print to PDF" (print media, 1cm margins,
+shrink-to-fit). If you are replacing iText pdfHTML in an existing application, switch to its layout rules so the pages come
+out the same as before (screen media, 36pt margins, no shrink-to-fit, unknown tags such as `<page>` ignored, iText line heights):
+
+```csharp
+var props = new ConverterProperties().SetRenderingMode(HtmlRenderingMode.PdfHtml);   // CLI: HtmlToPdf in.html out.pdf --pdfhtml
 ```
 
 The output is a normal MiniPdf document, so merging (`PdfMerger`), stamping, encryption and text extraction all work with it. Fonts load from `@font-face { src: url(...) }` or from the `FontProvider`. Every registered font is also used as an automatic fallback, so Khmer text renders even when the CSS says `font-family: Arial`.
@@ -201,7 +209,7 @@ How it works (`src/MiniPdf/Kernel/Font/Shaping`):
 
 **Verification.** The shaper was compared glyph by glyph (glyph id, advance and mark offsets) with HarfBuzz 11 on 8 Khmer font families: Battambang, Hanuman, Kantumruy Pro, Khmer, Moul, Noto Sans Khmer, Noto Serif Khmer and Siemreap. The test set was a corpus of real phrases plus 5,500 random valid and invalid syllable strings per font, about 44,000 strings in total, with **0 differences in Khmer shaping**. One corpus line differed in Kantumruy, but only in the kerning of the Latin letters "(COI)" inside a Khmer sentence: HarfBuzz kerns them as part of the Khmer run, while MiniPdf leaves Latin unkerned. One method note: HarfBuzz prefers an Apple `morx` table when a font has one (Khmer.ttf and Siemreap.ttf do), so those two were compared on their OpenType tables. `tests/MiniPdf.Tests` keeps a set of HarfBuzz reference results as regression tests.
 
-**Line breaking.** Khmer is usually written without spaces between words, so by default lines may break between syllables (never inside one). If your text marks word boundaries with ZERO WIDTH SPACE (U+200B), set `TextBreaking.KhmerLineBreaking = KhmerLineBreakMode.SpacesOnly` to break only there and at spaces.
+**Line breaking.** Khmer is usually written without spaces between words, so lines break between dictionary words, exactly like ICU (Chrome, iText): MiniPdf contains a port of ICU's Khmer break engine and ICU's Khmer word list (`src/MiniPdf/Resources`, Unicode License V3). The port gave the same breaks as ICU 74 on more than 4,400 test strings. A word wider than the line is split between syllables, never inside one. ZERO WIDTH SPACE (U+200B) is always a break opportunity and is not drawn. `TextBreaking.KhmerLineBreaking = KhmerLineBreakMode.SyllableBoundaries` breaks between any syllables instead; `SpacesOnly` breaks only at spaces and U+200B.
 
 ## Verification
 

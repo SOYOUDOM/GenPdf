@@ -14,6 +14,7 @@ public class FontProvider
         public string Family = "";
         public bool Bold, Italic, Standard;
         public int Weight = 400;
+        public int Stretch = 5;           // OS/2 width class, 5 = normal
         public string? Path;
         public int Index;                 // face index in a font collection (.ttc)
         public byte[]? Data;
@@ -97,6 +98,7 @@ public class FontProvider
             Bold = bold ?? (weight >= 600 || sub.Contains("bold")),
             Italic = italic ?? (ttf.ItalicAngle != 0 || sub.Contains("italic") || sub.Contains("oblique")),
             Weight = weight,
+            Stretch = ttf.WidthClass,
             Data = data, Path = path, Index = index
         };
         if (face.Bold && face.Weight < 600) face.Weight = 700;
@@ -157,7 +159,7 @@ public class FontProvider
         if (!_systemFaces.TryGetValue(fam, out var faces))
             _systemFaces[fam] = faces = SystemFonts.Find(fam).Select(e => new Face
             {
-                Family = fam, Path = e.Path, Index = e.Index, Weight = e.Weight, Bold = e.Weight >= 600, Italic = e.Italic
+                Family = fam, Path = e.Path, Index = e.Index, Weight = e.Weight, Stretch = e.Stretch, Bold = e.Weight >= 600, Italic = e.Italic
             }).ToList();
         return faces;
     }
@@ -173,6 +175,9 @@ public class FontProvider
         if (faces.Count == 0 && resolved != fam) faces = Installed(resolved);
         if (faces.Count == 0 && _approximations.TryGetValue(fam, out var approx)) faces = Registered(approx, out _);
         if (faces.Count == 0) return null;
+        // CSS font matching (font-stretch: normal first): "AIA Everest" picks Regular, not Condensed, when both are installed
+        int stretch = faces.Min(f => StretchDistance(f.Stretch));
+        faces = faces.Where(f => StretchDistance(f.Stretch) == stretch).ToList();
         var styled = faces.Where(f => f.Italic == italic).ToList();
         if (styled.Count == 0) styled = faces;
         var pick = styled.OrderBy(f => WeightDistance(f.Weight, bold ? 700 : 400)).First();
@@ -180,6 +185,9 @@ public class FontProvider
         simulateItalic = italic && !pick.Italic;
         return Load(pick);
     }
+
+    /// <summary>CSS font-stretch matching for "normal": narrower widths first (4, 3, ..), then wider ones.</summary>
+    private static int StretchDistance(int have) => have <= 5 ? 5 - have : 10 + have;
 
     /// <summary>CSS font matching order: for 400 try 500, then lighter, then heavier; for 700 try heavier, then lighter.</summary>
     private static int WeightDistance(int have, int want)
@@ -200,6 +208,7 @@ public class FontProvider
     /// <summary>Regular faces of all embedded (non standard) fonts – used as glyph fallbacks.</summary>
     internal IEnumerable<PdfFont> EmbeddedFallbacks(bool bold) =>
         _faces.Where(f => !f.Standard).GroupBy(f => f.Family)
+            .Select(g => g.OrderBy(f => StretchDistance(f.Stretch)).ToList())
             .Select(g => Load(g.FirstOrDefault(f => f.Bold == bold && !f.Italic) ?? g.FirstOrDefault(f => !f.Italic) ?? g.First()));
 
     internal IEnumerable<PdfFont> StandardFallbacks() =>

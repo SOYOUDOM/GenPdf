@@ -14,11 +14,11 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
 ## Commands
 ```bash
 dotnet build                                                     # whole solution
-dotnet run --project samples/MiniPdf.Demo -- ./output            # 15 samples -> ./output/*.pdf
+dotnet run --project samples/MiniPdf.Demo -- ./output            # 16 samples -> ./output/*.pdf
 dotnet run --project samples/MiniPdf.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
 dotnet run --project tests/MiniPdf.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/MiniPdf.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
-dotnet run --project tools/HtmlToPdf -- in.html out.pdf [font.ttf ...]      # HTML CLI
+dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--pdfhtml] [--no-shrink] [--margin pt] [font.ttf|fontDir ...]  # HTML CLI
 tools/html-compare.sh file.html [font.ttf ...]   # MiniPdf vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
@@ -76,12 +76,17 @@ no test framework package. Add new tests there.
   or split; `Ctx.Probe` (`LayoutEngine.MeasureOverflow`) records how far content overflows on a measuring pass.
 - **Fonts/shaping**: `PdfType0Font.GetWidth(string)` and `PdfCanvas.ShowText` shape automatically when text contains Khmer;
   output is a positioned `TJ` wrapped in `/Span <</ActualText ...>> BDC ... EMC`. Shape results are cached per string.
-  Khmer line breaking = syllable boundaries (`TextBreaking.KhmerLineBreaking`). Font fallback: `SetFontFallback(...)` (inherited).
+  Khmer line breaking = dictionary words (`KhmerWordBreaker`: port of ICU's KhmerBreakEngine + ICU khmerdict, embedded
+  gzipped in `Resources/`, Unicode License; verified identical to ICU 74 `ubrk` on 4400+ strings – Chrome ships a trimmed
+  dictionary, so Chrome splits some compounds more). Words wider than the line split between syllables, never inside
+  one. `TextBreaking.KhmerLineBreaking` = Dictionary (default) / SyllableBoundaries / SpacesOnly. U+200B is a break
+  opportunity that is never drawn. Font fallback: `SetFontFallback(...)` (inherited).
 - **HTML**: parse → cascade per node (`StyleResolver.Compute`, var() substituted before shorthand expansion) →
   `HtmlBuilder.Blocks()` groups inline runs into anonymous `Paragraph`s, blocks become `Div/Paragraph/List/Table/Image/LineSeparator`.
   Sibling + parent/first-child vertical margins collapse. Flex rows and grid columns are approximated by borderless tables.
   `@page` size/margins and margin boxes (`counter(page)`, `counter(pages)`, `counter(page, khmer)`) are drawn in an END_PAGE handler.
   All registered `FontProvider` fonts are appended as fallbacks (so Khmer works even with `font-family: Arial`).
+  Family matching follows CSS: font-stretch normal first (OS/2 usWidthClass: "AIA Everest" = Regular, not Condensed), then weight.
   `DefaultFontProvider` also finds installed system fonts by family name like a browser (`SystemFonts`: lazy name-table
   index of the OS font folders, .ttc via `PdfFontFactory.CreateTtcFont`; `registerSystemFonts: false` turns it off).
   Chrome print defaults are mirrored (`HtmlBuilder.ApplyPageBox`): default margins 28pt; the page area starts at the margin
@@ -98,7 +103,17 @@ no test framework package. Add new tests there.
   initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
   Remaining known differences to Chrome: Latin kerning (Chrome kerns, MiniPdf does not: ~1–2px per long word),
-  `calc()`, Khmer word breaking (Chrome: ICU dictionary words, MiniPdf: syllables).
+  `calc()`.
+- **pdfHTML mode** (`ConverterProperties.SetRenderingMode(HtmlRenderingMode.PdfHtml)`, CLI `--pdfhtml`): imitates iText
+  pdfHTML 5 for apps migrating from it (reference: a COI rendered by pdfHTML 5.0.2 – all 134 baselines of page 1 within
+  0.4pt). Differences to Chrome mode: screen media (`SetMediaType`), 36pt margins used as given (no px rounding), no
+  shrink-to-fit, no px snapping/overflow, unknown tags (e.g. `<page>`) are unwrapped after styling (no box, inherited
+  properties still apply), no synthetic bold, line boxes per iText `LineHeightHelper` (`Leading.PdfHtml`: every text chunk –
+  fallback fonts included – and the strut get line-height with symmetric unrounded half-leading; `normal` =
+  max(1.15 × size, ascent + descent), Type1 = AFM metrics), a collapsed table's horizontal padding is taken off its width
+  but not its position. iText runs its Khmer word breaker on visually reordered glyph text, so a few of its breaks fall
+  inside words ("ក្រុមហ៊ុ|ន"); MiniPdf keeps the ICU breaks there.
+  Percentages of body children refer to the body's content box (`Build` passes `InnerWidth(body)`).
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
   maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like MiniPdf.
@@ -130,7 +145,7 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
    `calc()`, `background-image`, `inline-block` boxes, flex-wrap / column flex, `<svg>` (basic shapes).
 3. Interactive AcroForm fields from HTML `<input>/<select>` (option) and **Khmer text inside form fields** (appearances use Helvetica today).
 4. Table rows taller than a page should split; `orphans/widows`.
-5. Khmer dictionary-based word breaking (better than syllable breaking); kerning/ligatures for Latin (opt-in).
+5. Kerning/ligatures for Latin (opt-in). (Khmer dictionary word breaking: done.)
 6. Other complex scripts on the same engine (Thai, Lao, Myanmar, Indic, Arabic + bidi).
 7. Standards: PDF/A-2b (XMP + output intent), tagged PDF/UA, digital signatures (PAdES, System.Security.Cryptography.Pkcs is BCL-adjacent – check licence/package rules first).
 8. Packaging: `dotnet pack` to a `.nupkg` and publish to the company's Sonatype Nexus NuGet feed.

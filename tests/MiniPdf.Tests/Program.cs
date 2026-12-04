@@ -668,6 +668,129 @@ Test("HTML: inline image margins (negative too) and vertical-align: top shape th
     Assert(Math.Abs(After("baseline") - 92) < 0.01, $"baseline: {After("baseline")}px");
 });
 
+
+// ---- Khmer dictionary line breaking, pdfHTML mode, font matching ------------------------------------
+string Segment(string text)
+{
+    var b = MiniPdf.Layout.KhmerWordBreaker.BreakOpportunities(text);
+    var sb = new System.Text.StringBuilder();
+    for (int i = 0; i < text.Length; i++) { if (b != null && b[i]) sb.Append('|'); sb.Append(text[i]); }
+    return sb.ToString();
+}
+
+Test("Khmer: line breaks at dictionary words exactly like ICU 74 (Chrome, iText)", () =>
+{
+    // reference output of ICU 74 ubrk (line break iterator, locale km); identical for 4400+ strings in development
+    var cases = new[]
+    {
+        "ក្រុមហ៊ុន|នៅ|កាលបរិច្ឆេទ|នៃ|ការ|ទូទាត់|បុព្វលាភ|ធានារ៉ាប់រង",
+        "ព្រះរាជាណាចក្រ|កម្ពុជា",
+        "ថ្ងៃ។|ប្រសិនបើ|អ្នកមាន|បំណង",
+        "ការលើកលែង|ការ|បង់|បុព្វលាភ|ធានារ៉ាប់រង|ករណី|ធ្វើ|រោគ|និ|វិ|ច្ឆ័|យ|ឃើញថា|មាន|ជំងឺ|ធ្ងន់ធ្ងរ|ដំណាក់កាល|ដំបូង",
+        "គឺ៖|បង្កួយស្លាប|លេចជារូបរាងឡើង|រហេមរហាម",
+    };
+    foreach (var c in cases) { var got = Segment(c.Replace("|", "")); Assert(got == c, $"\n  got  {got}\n  want {c}"); }
+    Assert(MiniPdf.Layout.KhmerWordBreaker.BreakOpportunities("AIA 100") == null, "no Khmer: no work");
+});
+
+if (khmerFont != null)
+    Test("Khmer: paragraphs wrap between words; a word wider than the line splits between syllables", () =>
+    {
+        var s = "លោកអ្នកអាចប្រកាសអំពីព្រឹត្តិការណ៍អកុសលដែលបានកើតឡើងមកកាន់ក្រុមហ៊ុនក្នុងរយៈពេលកំណត់";
+        var t = Text(Make(d => d.Add(new Paragraph(s).SetFont(PdfFontFactory.CreateFont(khmerFont)).SetWidth(120))));
+        Assert(t.Replace("\n", "") == s, "text changed by line breaking");
+        var words = Segment(s).Split('|');
+        var ends = new HashSet<int>(); int pos = 0;
+        foreach (var w in words) { pos += w.Length; ends.Add(pos); }
+        pos = 0;
+        foreach (var line in t.Split('\n')[..^1]) { pos += line.Length; Assert(ends.Contains(pos), $"line ends inside a word: {line}"); }
+        // one long dictionary word in a narrow column still breaks, but never inside a syllable (coeng + consonant)
+        var narrow = Text(Make(d => d.Add(new Paragraph("ព្រះរាជាណាចក្រ").SetFont(PdfFontFactory.CreateFont(khmerFont)).SetWidth(25))));
+        Assert(narrow.Contains('\n'), "long word not split");
+        foreach (var line in narrow.Split('\n')) Assert(!line.StartsWith('្') && !line.StartsWith('ា') && !line.StartsWith('ះ'), "split inside a syllable: " + line);
+    });
+
+if (khmerFont != null)
+    Test("HTML: ZERO WIDTH SPACE is a break opportunity and is never drawn", () =>
+    {
+        var props = new MiniPdf.Html.ConverterProperties().SetFontProvider(new MiniPdf.Html.DefaultFontProvider(registerSystemFonts: false).AddFont(khmerFont));
+        var b = Html("<p style='font-family: Battambang'>អគារ​ ជីអាយអេ​ថៅអឺរ</p>", props);
+        var t = Text(b);
+        Assert(!t.Contains('​') && t.Contains("ថៅអឺរ"), t);
+        using var d = new PdfDocument(new PdfReader(b));
+        var fonts = d.GetPage(1).GetResources().GetPdfObject().GetAsDictionary(PdfName.Font);
+        Assert(fonts != null && fonts.Size() == 1, "U+200B pulled in a fallback font");
+    });
+
+Test("HTML pdfHTML mode: screen media, 36pt margins, no shrink, unknown tags have no box", () =>
+{
+    var pdfHtml = new MiniPdf.Html.ConverterProperties().SetRenderingMode(MiniPdf.Html.HtmlRenderingMode.PdfHtml);
+    const string html = "<style>page { display:block; padding: 0 40px; width: 21cm } @media print { .scr { display:none } }</style>" +
+                        "<body style='font:12px Arial'><page><p class=scr>screen</p><div style='width:900px'>wide</div></page></body>";
+    using (var d = new PdfDocument(new PdfReader(Html(html, pdfHtml))))
+    {
+        Assert(d.GetPage(1).GetPageSize().GetWidth() == 595, "page must not be enlarged (no shrink-to-fit)");
+        var st = new LocationTextExtractionStrategy();
+        var text = PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+        Assert(text.Contains("screen"), "@media print must not apply (pdfHTML uses screen media)");
+        // 36pt page margin + 8px body margin; <page> (unknown to pdfHTML) adds no padding
+        Assert(Math.Abs(st.GetChunks()[0].X - 42) < 0.01, $"x {st.GetChunks()[0].X}");
+    }
+    // Chrome mode: print media hides .scr, the page is shrunk to fit the 21cm + 80px wide <page>
+    var chrome = Text(Html(html));
+    Assert(!chrome.Contains("screen") && chrome.Contains("wide"), chrome);
+});
+
+if (khmerFont != null)
+    Test("HTML pdfHTML mode: line boxes count the fallback fonts actually used (iText LineHeightHelper)", () =>
+    {
+        float PitchPt(MiniPdf.Html.HtmlRenderingMode mode)
+        {
+            var props = new MiniPdf.Html.ConverterProperties().SetRenderingMode(mode)
+                .SetFontProvider(new MiniPdf.Html.DefaultFontProvider(registerSystemFonts: false).AddFont(khmerFont));
+            return Pitch(LineYs(Html("<div style='font: 11px Helvetica, Battambang; line-height: 15px'>ក្រុមហ៊ុន<br>ធានារ៉ាប់រង<br>ក្រុមហ៊ុន</div>", props)));
+        }
+        // Chrome: an inline box with a fixed line-height is that tall whatever the fallback font (15px = 11.25pt);
+        // pdfHTML: Battambang's taller ascent + descent (half-leading split evenly) grows the line box
+        float chrome = PitchPt(MiniPdf.Html.HtmlRenderingMode.Chrome), itext = PitchPt(MiniPdf.Html.HtmlRenderingMode.PdfHtml);
+        Assert(Math.Abs(chrome - 11.25f) < 0.01, $"chrome {chrome}");
+        Assert(itext > 11.5f, $"pdfHTML {itext}");
+    });
+
+Test("HTML pdfHTML mode: a collapsed table's padding is taken off its width, not off its position", () =>
+{
+    var pdfHtml = new MiniPdf.Html.ConverterProperties().SetRenderingMode(MiniPdf.Html.HtmlRenderingMode.PdfHtml);
+    var b = Html("<body style='margin:0;font:12px Arial'><table style='width:100%;border-collapse:collapse;padding:0 20px'>" +
+                 "<tr><td style='width:50%;padding:0'>A</td><td style='width:50%;padding:0'>B</td></tr></table></body>", pdfHtml);
+    using var d = new PdfDocument(new PdfReader(b));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    var xs = st.GetChunks().Select(c => c.X).OrderBy(x => x).ToList();
+    // page area 523pt from x=36, table 523 - 30 = 493pt wide: B starts at 36 + 246.5
+    Assert(Math.Abs(xs[0] - 36) < 0.01 && Math.Abs(xs[1] - (36 + 493 / 2f)) < 0.01, string.Join(", ", xs));
+});
+
+if (khmerFont != null)
+    Test("Fonts: a family prefers its normal-width face (AIA Everest Regular, not Condensed), like CSS font-stretch", () =>
+    {
+        var regular = File.ReadAllBytes(khmerFont);
+        var condensed = (byte[])regular.Clone();
+        // patch OS/2 usWidthClass to 3 (condensed)
+        int numTables = (condensed[4] << 8) | condensed[5];
+        for (int i = 0; i < numTables; i++)
+        {
+            int rec = 12 + i * 16;
+            if (System.Text.Encoding.ASCII.GetString(condensed, rec, 4) != "OS/2") continue;
+            int off = (condensed[rec + 8] << 24) | (condensed[rec + 9] << 16) | (condensed[rec + 10] << 8) | condensed[rec + 11];
+            condensed[off + 6] = 0; condensed[off + 7] = 3;
+        }
+        var fp = new MiniPdf.Html.DefaultFontProvider(registerSystemFonts: false).AddFont(condensed, "Body Font");
+        var onlyCondensed = fp.Find("Body Font", false, false, out _, out _);
+        fp.AddFont(regular, "Body Font");
+        var pick = fp.Find("Body Font", false, false, out _, out _);
+        Assert(onlyCondensed != null && pick != null && !ReferenceEquals(pick, onlyCondensed), "condensed face chosen over the regular one");
+    });
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {

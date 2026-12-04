@@ -391,14 +391,19 @@ internal static class LayoutEngine
                 word.Clear();
             }
             void Break() { Flush(); glue = false; }
-            var khmerBreaks = TextBreaking.KhmerLineBreaking == KhmerLineBreakMode.SyllableBoundaries
-                ? Kernel.Font.Shaping.KhmerShaper.SyllableBreakOpportunities(r.Text) : null;
+            var khmerBreaks = TextBreaking.KhmerLineBreaking switch
+            {
+                KhmerLineBreakMode.Dictionary => KhmerWordBreaker.BreakOpportunities(r.Text),
+                KhmerLineBreakMode.SyllableBoundaries => Kernel.Font.Shaping.KhmerShaper.SyllableBreakOpportunities(r.Text),
+                _ => null
+            };
             for (int ci = 0; ci < r.Text.Length; ci++)
             {
                 char ch0 = r.Text[ci];
                 char ch = ch0 == '\t' ? ' ' : ch0;
                 if (khmerBreaks != null && khmerBreaks[ci]) Break();
-                if (ch == '\u200B') { Break(); atoms.Add(new Atom { R = r, Text = "\u200B", Width = 0, Space = true }); }
+                if (ch == '\u200B') { Break(); atoms.Add(new Atom { R = r, Text = "", Width = 0, Space = true }); } // a break opportunity, never drawn (fonts often lack the glyph)
+                else if (ch is '\u2060' or '\uFEFF') { } // word joiner: invisible, no break
                 else if (ch == '\n') { Break(); atoms.Add(new Atom { R = r, Newline = true }); }
                 else if (ch == ' ') { Break(); atoms.Add(new Atom { R = r, Text = " ", Width = r.Measure(" "), Space = true }); }
                 else if (IsCjk(ch)) { Break(); word.Append(ch); Break(); }
@@ -429,6 +434,23 @@ internal static class LayoutEngine
             best = Math.Max(best, cur);
         }
         return best;
+    }
+
+    /// <summary>Pieces a word wider than the line may be split into: Khmer syllables, otherwise grapheme clusters.</summary>
+    private static IEnumerable<string> SplitUnits(string text)
+    {
+        var syl = Kernel.Font.Shaping.KhmerShaper.SyllableBreakOpportunities(text);
+        int start = 0;
+        var elements = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
+        {
+            int end = elements.ElementIndex + ((string)elements.Current).Length;
+            // inside Khmer text, only cut where a new syllable starts
+            if (syl != null && end < text.Length && Kernel.Font.Shaping.KhmerShaper.IsKhmer(text[end]) && !syl[end]) continue;
+            yield return text[start..end];
+            start = end;
+        }
+        if (start < text.Length) yield return text[start..];
     }
 
     /// <summary>Rounds a length (in points) to whole CSS pixels, as browsers do with font metrics.</summary>
@@ -483,10 +505,8 @@ internal static class LayoutEngine
             if (last > i && a.Width <= avail + overflowRoom + 0.001f) { line.Atoms.Add(a); line.Width += a.Width; continue; }
             if (a.R.Img != null) { line.Atoms.Add(a); line.Width += a.Width; Finish(false); continue; }
             var sb = new System.Text.StringBuilder();
-            var elements = System.Globalization.StringInfo.GetTextElementEnumerator(a.Text);
-            while (elements.MoveNext())
+            foreach (var te in SplitUnits(a.Text))
             {
-                var te = (string)elements.Current;
                 float w = a.R.Measure(sb + te);
                 if (w > avail - line.Width && sb.Length > 0)
                 {
@@ -525,6 +545,16 @@ internal static class LayoutEngine
                 void AddFont(PdfFont f, float size, float rise)
                 {
                     var (a, d, g) = f.GetLineMetrics();
+                    if (leading.PdfHtml)
+                    {
+                        // iText LineHeightHelper: no pixel rounding, half-leading split evenly; standard fonts use their AFM metrics
+                        if (f is PdfType1Font t1) { a = t1.GetAscent() / 1000f; d = -t1.GetDescent() / 1000f; }
+                        float fa = a * size, fd = d * size;
+                        float flh = leading.Type switch { Leading.NORMAL => Math.Max(1.15f * size, fa + fd), Leading.FIXED => leading.Value, _ => leading.Value * size };
+                        float half = (flh - fa - fd) / 2;
+                        Add(fa + half + rise, fd + half - rise);
+                        return;
+                    }
                     float A = RoundPx(a * size), D = RoundPx(d * size);
                     // a factor applies to the font size as a LayoutUnit (1/64 px, truncated) and truncates again (Blink)
                     float lh = leading.Type switch { Leading.NORMAL => A + D + RoundPx(g * size), Leading.FIXED => leading.Value, _ => LayoutUnit(leading.Value * LayoutUnit(size)) };
@@ -542,7 +572,7 @@ internal static class LayoutEngine
                         else if (r.ImgVAlign == null) Add(ih + r.Rise, -r.Rise);
                         continue;
                     }
-                    if (leading.Type != Leading.NORMAL) { AddFont(r.Primary ?? r.Font, r.Size, r.Rise); continue; }
+                    if (leading.Type != Leading.NORMAL && !leading.PdfHtml) { AddFont(r.Primary ?? r.Font, r.Size, r.Rise); continue; }
                     AddFont(r.Font, r.Size, r.Rise);
                     if (r.Primary != null) AddFont(r.Primary, r.Size, r.Rise);
                 }

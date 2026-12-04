@@ -15,6 +15,7 @@ internal static class SystemFonts
         public int Index;                          // face index inside a .ttc/.otc collection
         public HashSet<string> Families = new();   // lower-case family names: typographic (16), WWS (21), legacy (1), all languages
         public int Weight = 400;
+        public int Stretch = 5;                    // OS/2 usWidthClass (5 = normal)
         public bool Italic;
     }
 
@@ -116,6 +117,8 @@ internal static class SystemFonts
                 var o = Read(fs, os2.off, 64);
                 int w = U16(o, 4);
                 if (w is >= 1 and <= 1000) e.Weight = w;
+                int wc = U16(o, 6);
+                if (wc is >= 1 and <= 9) e.Stretch = wc;
                 e.Italic = (U16(o, 62) & 0x201) != 0; // ITALIC or OBLIQUE
             }
             else if (tables.TryGetValue("head", out var headT) && headT.len >= 46)

@@ -1,14 +1,30 @@
-// CLI: HtmlToPdf <input.html> <output.pdf> [fontFile ...]
+// CLI: HtmlToPdf <input.html> <output.pdf> [options] [fontFile|fontFolder ...]
+//   --pdfhtml        lay out like iText pdfHTML (instead of Chrome's print-to-PDF)
+//   --no-shrink      do not shrink wide content to the page (Chrome mode)
+//   --margin <pt>    default page margin in points
 using MiniPdf.Html;
 
-if (args.Length < 2) { Console.Error.WriteLine("usage: HtmlToPdf <input.html> <output.pdf> [font.ttf ...]"); return 1; }
-var props = new ConverterProperties().SetBaseUri(Path.GetDirectoryName(Path.GetFullPath(args[0]))!);
-if (args.Length > 2)
+if (args.Length < 2)
 {
-    var fp = new DefaultFontProvider();
-    foreach (var f in args.Skip(2)) fp.AddFont(f);
-    props.SetFontProvider(fp);
+    Console.Error.WriteLine("usage: HtmlToPdf <input.html> <output.pdf> [--pdfhtml] [--no-shrink] [--margin pt] [font.ttf|fontDir ...]");
+    return 1;
 }
+var props = new ConverterProperties().SetBaseUri(Path.GetDirectoryName(Path.GetFullPath(args[0]))!);
+DefaultFontProvider? fp = null;
+for (int i = 2; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "--pdfhtml": props.SetRenderingMode(HtmlRenderingMode.PdfHtml); break;
+        case "--no-shrink": props.SetShrinkToFit(false); break;
+        case "--margin": props.SetDefaultMargin(float.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture)); break;
+        default:
+            fp ??= new DefaultFontProvider();
+            if (Directory.Exists(args[i])) fp.AddDirectory(args[i]); else fp.AddFont(args[i]);
+            break;
+    }
+}
+if (fp != null) props.SetFontProvider(fp);
 var sw = System.Diagnostics.Stopwatch.StartNew();
 HtmlConverter.ConvertToPdf(new FileInfo(args[0]), new FileInfo(args[1]), props);
 Console.WriteLine($"{args[1]} ({sw.ElapsedMilliseconds} ms)");

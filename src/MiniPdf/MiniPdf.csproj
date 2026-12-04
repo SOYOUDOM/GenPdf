@@ -18,4 +18,10 @@
     <InternalsVisibleTo Include="MiniPdf.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- ICU Khmer word list for dictionary line breaking (Unicode License V3, see Resources/khmerdict-LICENSE.txt) -->
+    <EmbeddedResource Include="Resources/khmerdict.txt.gz" LogicalName="MiniPdf.Resources.khmerdict.txt.gz" />
+    <None Include="Resources/khmerdict-LICENSE.txt" Pack="true" PackagePath="" />
+  </ItemGroup>
+
 </Project>

@@ -39,11 +39,24 @@ public static class CssParser
 {
     private static int _order;
 
-    public static CssStyleSheet Parse(string css, CssStyleSheet? into = null)
+    public static CssStyleSheet Parse(string css, CssStyleSheet? into = null) => Parse(css, into, "print");
+
+    /// <summary>Parses CSS for a media type ("print" like Chrome's print-to-PDF, "screen" like iText pdfHTML's default).</summary>
+    public static CssStyleSheet Parse(string css, CssStyleSheet? into, string medium)
     {
         var sheet = into ?? new CssStyleSheet();
-        ParseBlock(StripComments(css), sheet);
+        ParseBlock(StripComments(css), sheet, medium);
         return sheet;
+    }
+
+    /// <summary>Whether a media query list (of a @media rule or a media attribute) applies to the medium.</summary>
+    internal static bool MediaMatches(string? query, string medium)
+    {
+        var media = (query ?? "").Trim().ToLowerInvariant();
+        if (media.Length == 0 || media.Contains("all")) return true;
+        if (media.Contains(medium)) return !media.Contains("not " + medium);
+        // queries without a media type ("(min-width: ...)") apply; other types (screen / print / speech) do not
+        return !media.Contains("screen") && !media.Contains("print") && !media.Contains("speech");
     }
 
     /// <summary>
@@ -78,7 +91,7 @@ public static class CssParser
         return sb.ToString();
     }
 
-    private static void ParseBlock(string css, CssStyleSheet sheet)
+    private static void ParseBlock(string css, CssStyleSheet sheet, string medium)
     {
         int i = 0;
         while (i < css.Length)
@@ -108,8 +121,7 @@ public static class CssParser
                 switch (at)
                 {
                     case "media":
-                        var media = prelude.ToLowerInvariant();
-                        if (media.Length == 0 || media.Contains("print") || media.Contains("all") || !media.Contains("screen")) ParseBlock(body, sheet);
+                        if (MediaMatches(prelude, medium)) ParseBlock(body, sheet, medium);
                         break;
                     case "page":
                         sheet.PageRules.Add(ParsePage(prelude, body));
@@ -118,7 +130,7 @@ public static class CssParser
                         sheet.FontFaces.Add(ParseDeclarations(body));
                         break;
                     case "supports":
-                        ParseBlock(body, sheet);
+                        ParseBlock(body, sheet, medium);
                         break;
                 }
                 i = end + 1;

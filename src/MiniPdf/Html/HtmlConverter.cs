@@ -17,9 +17,30 @@ using MiniPdf.Layout.Renderer;
 
 namespace MiniPdf.Html;
 
+/// <summary>Which renderer <see cref="HtmlConverter"/> imitates.</summary>
+public enum HtmlRenderingMode
+{
+    /// <summary>Chrome / Edge / Brave "Print to PDF" (the default): print media, 28pt margins, shrink-to-fit, Blink line boxes.</summary>
+    Chrome,
+    /// <summary>
+    /// iText pdfHTML (HtmlConverter.convertToPdf with default ConverterProperties): screen media, 36pt page margins,
+    /// no shrink-to-fit, unknown tags (e.g. <c>&lt;page&gt;</c>) are transparent, iText line heights. Use it to replace
+    /// pdfHTML in an existing application and get the same pages.
+    /// </summary>
+    PdfHtml,
+}
+
 /// <summary>Options for <see cref="HtmlConverter"/> (mirrors iText pdfHTML's ConverterProperties).</summary>
 public class ConverterProperties
 {
+    internal HtmlRenderingMode Mode = HtmlRenderingMode.Chrome;
+    /// <summary>Imitate Chrome's print-to-PDF (default) or iText pdfHTML. See <see cref="HtmlRenderingMode"/>.</summary>
+    public ConverterProperties SetRenderingMode(HtmlRenderingMode mode) { Mode = mode; return this; }
+    internal bool PdfHtml => Mode == HtmlRenderingMode.PdfHtml;
+    /// <summary>CSS media type: "print" (Chrome mode) or "screen" (pdfHTML mode) unless set (like pdfHTML's MediaDeviceDescription).</summary>
+    public ConverterProperties SetMediaType(string mediaType) { Medium = mediaType.ToLowerInvariant(); return this; }
+    internal string? Medium;
+    internal string MediaType => Medium ?? (PdfHtml ? "screen" : "print");
     internal string? BaseUri;
     internal FontProvider? Fonts;
     internal bool AllowRemote = true;
@@ -91,9 +112,10 @@ public static class HtmlConverter
         b.Prepare(root);
         var real = b.PageSize;
         float avail = real.GetWidth() - b.MarginLeft - b.MarginRight;
-        float scale = b.ShrinkToFit ? ShrinkScale(avail, b.RequiredWidth(root)) : 1;
+        bool shrink = b.ShrinkToFit && !b.PdfHtml;
+        float scale = shrink ? ShrinkScale(avail, b.RequiredWidth(root)) : 1;
         var elements = b.Build(root, avail / scale);
-        if (b.ShrinkToFit && scale > MinShrink + 0.0001f)
+        if (shrink && scale > MinShrink + 0.0001f)
         {
             // Chrome lays the page out, measures how far its content overflows (a table is never narrower than its
             // min-content width, a long word does not wrap) and lays it out again that much wider, scaled to the paper
@@ -103,7 +125,7 @@ public static class HtmlConverter
         }
         var size = scale < 1 ? new PageSize(real.GetWidth() / scale, real.GetHeight() / scale) : real;
         pdf.SetDefaultPageSize(size);
-        var doc = new Document(pdf, size) { SnapToCssPixels = true, CssOverflow = true };
+        var doc = new Document(pdf, size) { SnapToCssPixels = !b.PdfHtml, CssOverflow = !b.PdfHtml };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         b.InstallPageDecorations(pdf);
         if (scale < 1) InstallShrink(pdf, real, scale);
@@ -225,7 +247,7 @@ internal sealed class HtmlBuilder
 
     private void AddStyleSheet(string css, string baseDir, int depth = 0)
     {
-        var sheet = CssParser.Parse(css);
+        var sheet = CssParser.Parse(css, null, _props.MediaType);
         foreach (var imp in sheet.Imports)
         {
             if (depth > 5) break;
@@ -270,12 +292,11 @@ internal sealed class HtmlBuilder
     {
         foreach (var n in root.Descendants().ToList())
         {
-            if (n.Tag == "style" && (n.Attr("media") is null or "" || n.Attr("media")!.Contains("print") || n.Attr("media")!.Contains("all")))
+            if (n.Tag == "style" && CssParser.MediaMatches(n.Attr("media"), _props.MediaType))
                 AddStyleSheet(n.InnerText, _baseDir);
             else if (n.Tag == "link" && (n.Attr("rel") ?? "").ToLowerInvariant().Contains("stylesheet") && n.Attr("href") is { } href)
             {
-                var media = (n.Attr("media") ?? "").ToLowerInvariant();
-                if (media.Length > 0 && !media.Contains("print") && !media.Contains("all")) continue;
+                if (!CssParser.MediaMatches(n.Attr("media"), _props.MediaType)) continue;
                 var data = Fetch(href);
                 if (data != null) AddStyleSheet(Encoding.UTF8.GetString(data), ResolveDir(href, _baseDir));
             }
@@ -287,6 +308,41 @@ internal sealed class HtmlBuilder
         _resolver = new StyleResolver(_sheets);
         ApplyPageRules();
         ApplyPageBox();
+        if (_props.PdfHtml) UnwrapUnknownElements(root);
+    }
+
+    /// <summary>Elements pdfHTML has a tag worker for; others (custom tags such as <c>&lt;page&gt;</c>) produce no box.</summary>
+    private static readonly HashSet<string> PdfHtmlTags = new(StringComparer.Ordinal)
+    {
+        "html", "head", "body", "title", "meta", "link", "style", "script", "base", "noscript",
+        "div", "p", "span", "a", "b", "i", "u", "s", "em", "strong", "small", "big", "sub", "sup", "strike", "del", "ins",
+        "mark", "q", "cite", "dfn", "abbr", "acronym", "code", "kbd", "samp", "var", "tt", "font", "center", "bdi", "bdo",
+        "time", "label", "output", "nobr", "wbr", "br", "hr", "pre", "blockquote", "address", "article", "aside",
+        "section", "header", "footer", "nav", "main", "figure", "figcaption", "details", "summary", "dialog",
+        "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd",
+        "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
+        "img", "svg", "object", "input", "button", "select", "option", "optgroup", "textarea", "form", "fieldset", "legend",
+        "progress", "meter", "image", "math",
+    };
+
+    /// <summary>
+    /// pdfHTML has no tag worker for unknown elements: their content is added to the parent as if the element were not
+    /// there, so its own box properties (width, padding, margins, borders, background) are ignored. Inherited properties
+    /// still reach the children (their styles are resolved before the element is removed).
+    /// </summary>
+    private void UnwrapUnknownElements(HtmlNode root)
+    {
+        foreach (var n in root.Descendants().ToList()) if (!n.IsText) Style(n);
+        foreach (var n in root.Descendants().ToList())
+        {
+            if (n.IsText || n.Tag == null || n.Tag.StartsWith('#') || PdfHtmlTags.Contains(n.Tag) || n.Parent == null) continue;
+            var parent = n.Parent;
+            int at = parent.Children.IndexOf(n);
+            if (at < 0) continue;
+            parent.Children.RemoveAt(at);
+            parent.Children.InsertRange(at, n.Children);
+            foreach (var c in n.Children) c.Parent = parent;
+        }
     }
 
     /// <summary>
@@ -296,6 +352,16 @@ internal sealed class HtmlBuilder
     /// </summary>
     private void ApplyPageBox()
     {
+        if (_props.PdfHtml)
+        {
+            // pdfHTML: 36pt default margins (iText's Document default), used as they are
+            const float itext = 36;
+            if (float.IsNaN(MarginLeft)) MarginLeft = itext;
+            if (float.IsNaN(MarginRight)) MarginRight = itext;
+            if (float.IsNaN(MarginTop)) MarginTop = itext;
+            if (float.IsNaN(MarginBottom)) MarginBottom = itext;
+            return;
+        }
         const float px = 0.75f, chromeDefault = 28;
         float l = float.IsNaN(MarginLeft) ? chromeDefault : MarginLeft, r = float.IsNaN(MarginRight) ? chromeDefault : MarginRight;
         float t = float.IsNaN(MarginTop) ? chromeDefault : MarginTop, b = float.IsNaN(MarginBottom) ? chromeDefault : MarginBottom;
@@ -483,6 +549,7 @@ internal sealed class HtmlBuilder
             else if (!fallbacks.Contains(f)) fallbacks.Add(f);
         }
         primary ??= _fonts.GetDefault(bold, italic, out sb, out si);
+        if (_props.PdfHtml) sb = false; // pdfHTML uses the regular face as it is when a family has no bold face
         // registered embedded fonts (e.g. a Khmer font) and the standard fonts cover remaining characters
         foreach (var f in _fonts.EmbeddedFallbacks(bold).Concat(_fonts.StandardFallbacks()))
             if (f != primary && !fallbacks.Contains(f)) fallbacks.Add(f);
@@ -494,6 +561,7 @@ internal sealed class HtmlBuilder
     // ===================================================================== building
 
     internal bool ShrinkToFit => _props.ShrinkToFit;
+    internal bool PdfHtml => _props.PdfHtml;
 
     /// <summary>Width the content needs: explicit (non-percent) widths plus the horizontal margins, borders and paddings around them.</summary>
     internal float RequiredWidth(HtmlNode root)
@@ -530,7 +598,8 @@ internal sealed class HtmlBuilder
         _contentWidth = contentWidth;
         var body = root.Find("body") ?? root.Find("html") ?? root;
         var bodyStyle = body == root ? new ComputedStyle(null) : Style(body);
-        var children = Blocks(body, bodyStyle, contentWidth);
+        // the body's content box (inside its margins, borders and padding) is what percentages of its children refer to
+        var children = Blocks(body, bodyStyle, body == root ? contentWidth : InnerWidth(bodyStyle, contentWidth));
         if (body == root) return children;
         // body box: margins, padding, background
         var div = new Div();
@@ -703,9 +772,10 @@ internal sealed class HtmlBuilder
         var align = (st.Get("text-align") ?? "left").ToLowerInvariant();
         el.SetTextAlignment(align switch { "center" => TextAlignment.CENTER, "right" or "end" => TextAlignment.RIGHT, "justify" => TextAlignment.JUSTIFIED, _ => TextAlignment.LEFT });
         var lh = st.Get("line-height") ?? "normal";
-        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.NORMAL, 1.2f));
-        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul) { Css = true });
-        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh) { Css = true });
+        bool itext = _props.PdfHtml;
+        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.NORMAL, 1.2f) { PdfHtml = itext });
+        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul) { Css = true, PdfHtml = itext });
+        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh) { Css = true, PdfHtml = itext });
         var (font, _, _, fallbacks) = FontFor(st);
         el.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
         if (st.Color("color") is { } col) el.SetFontColor(col);
@@ -1045,6 +1115,12 @@ internal sealed class HtmlBuilder
         if (st.Get("width") == "auto") tableW = null;
         bool fullWidth = st.Percent("width") is >= 99.5f;
         bool collapse = (st.Get("border-collapse") ?? "separate").Equals("collapse", StringComparison.OrdinalIgnoreCase);
+        if (_props.PdfHtml && collapse && tableW != null)
+        {
+            // pdfHTML ignores the padding of a collapsed table for its position but still takes it off its width
+            float pad = (st.Length("padding-left", avail) ?? 0) + (st.Length("padding-right", avail) ?? 0);
+            if (pad > 0) { tableW = Math.Max(0, tableW.Value - pad); fullWidth = false; }
+        }
         bool fixedLayout = (st.Get("table-layout") ?? "auto").Equals("fixed", StringComparison.OrdinalIgnoreCase) && tableW != null;
         var colW = new (float? pt, float? pct)[numCols];
         var colFrame = new float[numCols]; // padding + border of the cell whose width won (fixed layout adds it to percentages)
@@ -1098,7 +1174,7 @@ internal sealed class HtmlBuilder
             table = new Table(numCols);
             if (unset < numCols) table.ColumnHints = colW;
             if (fullWidth) table.UseAllAvailableWidth();
-            else if (tableW != null) table.SetWidth(st.Percent("width") is float tp ? UnitValue.CreatePercentValue(tp) : UnitValue.CreatePointValue(tableW.Value));
+            else if (tableW != null) table.SetWidth(st.Percent("width") is float tp && !_props.PdfHtml ? UnitValue.CreatePercentValue(tp) : UnitValue.CreatePointValue(tableW.Value));
         }
 
         float cellAvail = (tableW ?? avail) / numCols;

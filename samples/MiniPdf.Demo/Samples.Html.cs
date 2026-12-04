@@ -52,4 +52,22 @@ public static partial class Samples
             merger.Merge(src, 1, src.GetNumberOfPages());
         }
     }
+
+    /// <summary>
+    /// A Khmer certificate of insurance converted like iText pdfHTML (<see cref="HtmlRenderingMode.PdfHtml"/>): use this
+    /// mode to replace pdfHTML in an existing application and get the same pages. The template asks for "AIA Everest"
+    /// (a commercial font, not shipped): put AIAEverest-Regular/-Bold into assets/fonts to use it, otherwise Hanuman
+    /// draws the Latin text too.
+    /// </summary>
+    public static void HtmlKhmerCertificate(string dest)
+    {
+        var htmlPath = Asset("html/oudom_soeksa_km.html");
+        if (!File.Exists(htmlPath)) htmlPath = Asset("html/policy_statement_km.html");
+        var props = new ConverterProperties()
+            .SetRenderingMode(HtmlRenderingMode.PdfHtml)
+            .SetBaseUri(Path.GetDirectoryName(htmlPath)!)
+            // Hanuman 2.00, Khmer OS Muol Light, Battambang (+ AIA Everest when present locally)
+            .SetFontProvider(new DefaultFontProvider().AddDirectory(Asset("fonts")));
+        HtmlConverter.ConvertToPdf(new FileInfo(htmlPath), new FileInfo(dest), props);
+    }
 }

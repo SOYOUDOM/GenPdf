@@ -24,6 +24,8 @@ public sealed class TrueTypeFont
     public bool IsFixedPitch { get; private set; }
     public bool IsCff { get; private set; }
     public int WeightClass { get; private set; } = 400;
+    /// <summary>OS/2 usWidthClass: 1 ultra-condensed .. 5 normal .. 9 ultra-expanded.</summary>
+    public int WidthClass { get; private set; } = 5;
     public string PostScriptName { get; private set; } = "Font";
     public string FamilyName { get; private set; } = "";
     public string SubfamilyName { get; private set; } = "";
@@ -124,6 +126,8 @@ public sealed class TrueTypeFont
         if (o < 0) return;
         int version = U16(Data, o);
         WeightClass = U16(Data, o + 4);
+        int wc = U16(Data, o + 6);
+        if (wc is >= 1 and <= 9) WidthClass = wc;
         FsType = U16(Data, o + 8);
         int typoAsc = S16(Data, o + 68), typoDesc = S16(Data, o + 70);
         if ((U16(Data, o + 62) & 0x80) != 0 && typoAsc != 0) { Ascent = Scale(typoAsc); Descent = Scale(typoDesc); LineGap = Scale(S16(Data, o + 72)); } // USE_TYPO_METRICS
