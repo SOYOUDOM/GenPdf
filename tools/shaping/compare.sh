@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare MiniPdf Khmer shaping with HarfBuzz (reference). Requires: python3 + `pip install uharfbuzz`.
+# Compare AIAPdfEngine Khmer shaping with HarfBuzz (reference). Requires: python3 + `pip install uharfbuzz`.
 # usage: tools/shaping/compare.sh font1.ttf [font2.ttf ...]
 # NOTE: HarfBuzz prefers an Apple 'morx' table over GSUB; strip morx/feat/prop (fontTools) before comparing such fonts.
 set -e

@@ -5,7 +5,7 @@ html-compare/
 tools/shaping/fuzz.txt
 *.user
 .vs/
-/samples/MiniPdf.Demo/assets/html/Oudom Soeksa.html
-/samples/MiniPdf.Demo/assets/fonts/AIAEverest-Regular.ttf
-/samples/MiniPdf.Demo/assets/fonts/Hanuman-Bold.ttf
-/samples/MiniPdf.Demo/assets/fonts/Hanuman-Regular.ttf
+/samples/AIAPdfEngine.Demo/assets/html/Oudom Soeksa.html
+/samples/AIAPdfEngine.Demo/assets/fonts/AIAEverest-Regular.ttf
+/samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Bold.ttf
+/samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Regular.ttf

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AIAPdfEngine HTML showcase</title>
+<meta name="author" content="AIAPdfEngine">
+<style>
+  @page { size: A4; margin: 2cm 1.8cm;
+          @top-right { content: "AIAPdfEngine HTML showcase"; font-size: 8pt; color: #888 }
+          @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 9pt; color: #555 } }
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #222; line-height: 1.4 }
+  h1 { color: #1f4e79; border-bottom: 2px solid #1f4e79; padding-bottom: 4px }
+  h2 { color: #2e75b6; margin-top: 18px }
+  .lead { font-size: 12pt; color: #555 }
+  .note { background: #fff8e1; border-left: 4px solid #ffb300; padding: 8px 12px; margin: 10px 0 }
+  .box { border: 1px dashed #999; border-radius: 6px; padding: 10px; width: 60%; margin: 10px auto; text-align: center }
+  .grid { width: 100%; border-collapse: collapse }
+  .grid th { background: #1f4e79; color: white; padding: 5px; border: 1px solid #1f4e79 }
+  .grid td { border: 1px solid #ccc; padding: 4px 6px }
+  .grid tr:nth-child(even) td { background: #f2f6fb }
+  .num { text-align: right }
+  code { background: #eee; padding: 0 3px }
+  pre { background: #272822; color: #f8f8f2; padding: 10px; font-size: 9pt }
+  blockquote { border-left: 3px solid #ccc; color: #666; padding-left: 10px; margin-left: 0 }
+  .badge { background: #2e7d32; color: white; padding: 1px 5px; font-size: 8pt }
+  .page-break { page-break-before: always }
+  .right { text-align: right } .center { text-align: center } .justify { text-align: justify }
+  .upper { text-transform: uppercase; letter-spacing: 2px }
+</style>
+</head>
+<body>
+<h1>HTML to PDF with AIAPdfEngine</h1>
+<p class="lead">This page is converted by <strong>AIAPdfEngine.Html.HtmlConverter</strong> — pure C#, no browser engine, no external packages.</p>
+
+<h2 id="text">1. Text formatting</h2>
+<p>Inline styles: <b>bold</b>, <strong>strong</strong>, <i>italic</i>, <em>em</em>, <u>underline</u>, <s>strike</s>, <del>deleted</del>,
+<ins>inserted</ins>, <mark>highlighted</mark>, <small>small</small>, <big>big</big>, <code>code()</code>, H<sub>2</sub>O, E = mc<sup>2</sup>,
+<span style="color: crimson">colored</span>, <span style="background-color: #e3f2fd">background</span>, <span class="badge">BADGE</span>,
+<span class="upper">transformed</span>, and a <a href="https://github.com">hyperlink</a> plus an <a href="#tables">internal link to the tables</a>.<br>
+Line break with &lt;br&gt; &amp; entities: &copy; &reg; &trade; &euro; &hellip; &mdash; &ldquo;quotes&rdquo;.</p>
+<p class="justify">Justified paragraph. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio. Praesent libero. Sed cursus ante dapibus diam. Sed nisi. Nulla quis sem at nibh elementum imperdiet. Duis sagittis ipsum. Praesent mauris. Fusce nec tellus sed augue semper porta.</p>
+<p class="center">Centered text</p>
+<p class="right">Right aligned text</p>
+<div class="note"><b>Note:</b> a &lt;div&gt; with a left border, padding and a background colour.</div>
+<div class="box">A centred box, 60% wide, dashed border with rounded corners.</div>
+
+<h2>2. Headings</h2>
+<h3>Heading 3</h3><h4>Heading 4</h4><h5>Heading 5</h5><h6>Heading 6</h6>
+
+<h2>3. Lists</h2>
+<ul>
+  <li>Unordered item one</li>
+  <li>Item two with a nested ordered list
+    <ol type="a"><li>alpha</li><li>beta</li></ol>
+  </li>
+  <li>Item three</li>
+</ul>
+<ol start="5"><li>Starts at five</li><li>Six</li></ol>
+<ol style="list-style-type: upper-roman"><li>Roman one</li><li>Roman two</li></ol>
+<dl><dt>Term</dt><dd>Definition of the term, indented like in a browser.</dd></dl>
+
+<h2 id="tables">4. Tables</h2>
+<table class="grid">
+  <thead><tr><th style="width:10%">#</th><th style="width:50%">Description</th><th style="width:20%">Qty</th><th style="width:20%">Amount</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Life insurance premium</td><td class="num">12</td><td class="num">$1,200.00</td></tr>
+    <tr><td>2</td><td>Critical illness rider</td><td class="num">12</td><td class="num">$360.00</td></tr>
+    <tr><td>3</td><td>Accident rider</td><td class="num">12</td><td class="num">$120.00</td></tr>
+    <tr><td colspan="3" class="right"><b>Total</b></td><td class="num"><b>$1,680.00</b></td></tr>
+  </tbody>
+</table>
+<p></p>
+<table border="1" cellpadding="4">
+  <tr><th rowspan="2">Rowspan</th><th colspan="2">Colspan header</th></tr>
+  <tr><td>A</td><td>B</td></tr>
+  <tr><td>C</td><td>D</td><td style="background:#ffebee">E</td></tr>
+</table>
+
+<h2>5. Images</h2>
+<p><img src="logo.png" width="120" alt="logo"> inline image with width attribute, and a block image:</p>
+<img src="logo.png" style="display:block; width: 200px; margin: 0 auto">
+
+<h2>6. Quotes, code and rules</h2>
+<blockquote>“Simplicity is prerequisite for reliability.” — Edsger W. Dijkstra</blockquote>
+<pre>using var pdf = new PdfDocument(new PdfWriter("out.pdf"));
+HtmlConverter.ConvertToPdf(html, pdf);</pre>
+<hr>
+<hr style="width: 40%; border-top: 3px solid #2e75b6">
+
+<h2>7. Forms (rendered as static content)</h2>
+<p>Name: <input type="text" value="Sok Dara"> &nbsp; Agree: <input type="checkbox" checked> &nbsp; Plan: <select><option>Basic</option><option selected>Premium</option></select> <button>Submit</button></p>
+
+<div class="page-break"></div>
+<h2>8. Page breaks</h2>
+<p>This section starts on a new page because of <code>page-break-before: always</code>.</p>
+<p style="font-family: 'Times New Roman', serif; font-size: 14pt">Serif font family via CSS, 14pt.</p>
+<p style="font-family: monospace">Monospace font family.</p>
+</body>
+</html>

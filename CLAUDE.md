@@ -1,12 +1,18 @@
-# MiniPdf – project guide for Claude Code
+# AIAPdfEngine – project guide for Claude Code
 
-A dependency-free PDF library for .NET 8 with an **iText 7-style API** (namespaces `MiniPdf.*` mirror `iText.*`).
+A dependency-free PDF library for **.NET Standard 2.0** (runs on .NET Framework 4.6.1+ and .NET Core/.NET 5+) with an **iText 7-style API** (namespaces `AIAPdfEngine.*` mirror `iText.*`).
 It is used for insurance documents (policy statements, COI tables, invoices) in **Khmer and English**.
 
 ## Hard rules
-- **No NuGet packages** in `src/MiniPdf`. Only the .NET BCL (System.IO.Compression, System.Security.Cryptography, System.Net.Http).
+- **No NuGet packages** in `src/AIAPdfEngine`. Only the .NET BCL (System.IO.Compression, System.Security.Cryptography, System.Net.Http).
   If something truly cannot be done without a package, stop and ask; only MIT-licensed packages are acceptable.
-- `nuget.config` clears all package sources on purpose (it proves the build is offline). Do not remove it.
+- The library targets **netstandard2.0** so .NET Framework apps can use it. Only use APIs that exist in .NET Standard 2.0
+  (no `Span`/`AsSpan`, `MathF`, `ZLibStream`, `X.HashData`, `Encoding.Latin1`, `Math.Clamp`, `TryAdd`, `string.StartsWith(char)` from
+  the framework...). `Compat/NetCompat.cs` has internal stand-ins (`NetCompat.Md5/Sha256/RandomBytes/Latin1/Clamp/ZlibCompress`,
+  `MathF`, `ReferenceEqualityComparer`, extension methods) and `Compat/LanguagePolyfills.cs` the compiler types for `init`,
+  records, ranges (`s[1..]`, `a[^1]`) and nullable attributes. Array range slicing (`arr[1..3]`) is not available – use `SubArray`.
+  Samples/tests/tools stay on net8.0. To check .NET Framework behaviour, build a net472 exe with the Demo sources and run it with Mono.
+- `nuget.config` keeps nuget.org only for the SDK's `NETStandard.Library` reference package (build time only). Do not add packages.
 - Keep the iText-like public API (fluent setters returning the element, `PdfDocument/PdfWriter/Document/Paragraph/Table/Cell...`).
 - Build must stay at **0 warnings, 0 errors**. Do not break existing samples or tests.
 - Every change gets verified (see "Verification") before it is reported as done.
@@ -14,18 +20,18 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
 ## Commands
 ```bash
 dotnet build                                                     # whole solution
-dotnet run --project samples/MiniPdf.Demo -- ./output            # 16 samples -> ./output/*.pdf
-dotnet run --project samples/MiniPdf.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
-dotnet run --project tests/MiniPdf.Tests                         # self-checking tests (expect "N passed, 0 failed")
-dotnet run --project tests/MiniPdf.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 16 samples -> ./output/*.pdf
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
+dotnet run --project tests/AIAPdfEngine.Tests                         # self-checking tests (expect "N passed, 0 failed")
+dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
 dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--pdfhtml] [--no-shrink] [--margin pt] [font.ttf|fontDir ...]  # HTML CLI
-tools/html-compare.sh file.html [font.ttf ...]   # MiniPdf vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
+tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
-Tests are a plain console app (`tests/MiniPdf.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
+Tests are a plain console app (`tests/AIAPdfEngine.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
 no test framework package. Add new tests there.
 
-## Layout of src/MiniPdf
+## Layout of src/AIAPdfEngine
 | Folder | What |
 |---|---|
 | `Kernel/Pdf` | Object model (`PdfObjects.cs`), `PdfWriter` (xref tables, object streams, encryption hook), `PdfReader` (xref/xref-streams, object streams, repair, decryption), `PdfDocument`, `PdfPage`, outlines/destinations/actions/annotations (`Navigation.cs`), `PdfTokenizer`, `Filters` |
@@ -102,7 +108,7 @@ no test framework package. Add new tests there.
   invalid (negative) widths/paddings/font sizes are dropped; `th` is centred only when the inherited text-align is the
   initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
-  Remaining known differences to Chrome: Latin kerning (Chrome kerns, MiniPdf does not: ~1–2px per long word),
+  Remaining known differences to Chrome: Latin kerning (Chrome kerns, AIAPdfEngine does not: ~1–2px per long word),
   `calc()`.
 - **pdfHTML mode** (`ConverterProperties.SetRenderingMode(HtmlRenderingMode.PdfHtml)`, CLI `--pdfhtml`): imitates iText
   pdfHTML 5 for apps migrating from it (reference: a COI rendered by pdfHTML 5.0.2 – all 134 baselines of page 1 within
@@ -112,11 +118,11 @@ no test framework package. Add new tests there.
   fallback fonts included – and the strut get line-height with symmetric unrounded half-leading; `normal` =
   max(1.15 × size, ascent + descent), Type1 = AFM metrics), a collapsed table's horizontal padding is taken off its width
   but not its position. iText runs its Khmer word breaker on visually reordered glyph text, so a few of its breaks fall
-  inside words ("ក្រុមហ៊ុ|ន"); MiniPdf keeps the ICU breaks there.
+  inside words ("ក្រុមហ៊ុ|ន"); AIAPdfEngine keeps the ICU breaks there.
   Percentages of body children refer to the body's content box (`Build` passes `InnerWidth(body)`).
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
-  maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like MiniPdf.
+  maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like AIAPdfEngine.
 
 ## Shaping engine – lessons that must not regress
 The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz 11 with **0 differences** on 8 fonts
@@ -133,7 +139,7 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
 
 ## Verification (do this for every change)
 1. `dotnet build` – 0 warnings.
-2. `dotnet run --project tests/MiniPdf.Tests` – all pass; add a test for the new behaviour.
+2. `dotnet run --project tests/AIAPdfEngine.Tests` – all pass; add a test for the new behaviour.
 3. Run affected samples; validate with `qpdf --check out.pdf` (if available).
 4. Look at the result: `pdftoppm -r 60 -png out.pdf page` and inspect the PNGs. For HTML work use `tools/html-compare.sh`
    and compare with Chrome. Text: `pdftotext out.pdf -` must return the original (logical) text, also for Khmer.

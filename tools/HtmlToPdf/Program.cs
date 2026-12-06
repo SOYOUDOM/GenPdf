@@ -2,7 +2,7 @@
 //   --pdfhtml        lay out like iText pdfHTML (instead of Chrome's print-to-PDF)
 //   --no-shrink      do not shrink wide content to the page (Chrome mode)
 //   --margin <pt>    default page margin in points
-using MiniPdf.Html;
+using AIAPdfEngine.Html;
 
 if (args.Length < 2)
 {

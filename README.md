@@ -1,24 +1,34 @@
-# MiniPdf
+# AIAPdfEngine
 
-A dependency-free PDF library for **.NET 8** whose API is modelled on **iText 7**. It uses only the .NET base class library (`System.IO.Compression` for Flate and `System.Security.Cryptography` for MD5/SHA/AES), so it needs **no NuGet packages at all**. The code is released under the MIT license.
+A dependency-free PDF library for **.NET Standard 2.0** whose API is modelled on **iText 7**. It uses only the .NET base class library (`System.IO.Compression` for Flate and `System.Security.Cryptography` for MD5/SHA/AES), so it needs **no NuGet packages at all**. The code is released under the MIT license.
+
+Because it targets .NET Standard 2.0, the same `AIAPdfEngine.dll` works in every kind of .NET application:
+
+| Runtime | Versions |
+|---|---|
+| .NET Framework | 4.6.1 and later (4.7.2 or later recommended) |
+| .NET Core / .NET | .NET Core 2.0 and later, .NET 5, 6, 7, 8, 9 ... |
+| Mono, Xamarin, Unity | any version that supports .NET Standard 2.0 |
+
+Reference the project (or the built `AIAPdfEngine.dll`) from a .NET Framework project the same way as from a .NET 8 one.
 
 ```csharp
-using MiniPdf.Kernel.Pdf;
-using MiniPdf.Layout;
-using MiniPdf.Layout.Element;
+using AIAPdfEngine.Kernel.Pdf;
+using AIAPdfEngine.Layout;
+using AIAPdfEngine.Layout.Element;
 
 using var pdf = new PdfDocument(new PdfWriter("hello.pdf"));
 using var document = new Document(pdf);
 document.Add(new Paragraph("Hello World!"));
 ```
 
-If you know iText 7, most of the code reads the same: change the `iText.` namespace prefix to `MiniPdf.` (for example `iText.Layout.Element` becomes `MiniPdf.Layout.Element`).
+If you know iText 7, most of the code reads the same: change the `iText.` namespace prefix to `AIAPdfEngine.` (for example `iText.Layout.Element` becomes `AIAPdfEngine.Layout.Element`).
 
 ## Solution layout
 
 ```
-MiniPdf.sln
-├─ src/MiniPdf/                 the library (no package references)
+AIAPdfEngine.sln
+├─ src/AIAPdfEngine/                 the library (.NET Standard 2.0, no package references)
 │  ├─ Kernel/Pdf                PdfDocument, PdfWriter, PdfReader, PdfPage, objects, filters, navigation
 │  ├─ Kernel/Canvas             PdfCanvas, PdfFormXObject, PdfImageXObject, PdfExtGState, PdfShading
 │  ├─ Kernel/Font               standard 14 fonts, TrueType/OpenType embedding + subsetting
@@ -30,22 +40,23 @@ MiniPdf.sln
 │  ├─ Layout                    Document, Canvas, Paragraph, Text, Table, List, Image, Div ...
 │  ├─ Html                      HTML + CSS → PDF (parser, CSS cascade, FontProvider, HtmlConverter)
 │  ├─ Forms                     AcroForm creation, filling and flattening
-│  └─ Barcodes                  QR code, Code 128, EAN-13
-├─ samples/MiniPdf.Demo/        15 runnable samples (one PDF each); assets/html has the HTML inputs,
+│  ├─ Barcodes                  QR code, Code 128, EAN-13
+│  └─ Compat                    stand-ins for newer .NET APIs (zlib, hashing, MathF ...) used on .NET Standard 2.0
+├─ samples/AIAPdfEngine.Demo/        16 runnable samples (one PDF each); assets/html has the HTML inputs,
 │                               assets/fonts has Battambang (SIL OFL)
-└─ tests/MiniPdf.Tests/         self-checking tests (plain console app, no test framework)
+└─ tests/AIAPdfEngine.Tests/         self-checking tests (plain console app, no test framework)
 ```
 
 ## Build and run
 
 ```bash
 dotnet build
-dotnet run --project samples/MiniPdf.Demo -- ./output          # writes 01_HelloWorld.pdf ... 15_HtmlInvoice.pdf
-dotnet run --project tests/MiniPdf.Tests                       # round-trip tests
-dotnet run --project tests/MiniPdf.Tests -- C:\some\pdfs [pwd] # also reads/extracts/copies every PDF in a folder
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output          # writes 01_HelloWorld.pdf ... 16_HtmlKhmerCertificate.pdf
+dotnet run --project tests/AIAPdfEngine.Tests                       # round-trip tests
+dotnet run --project tests/AIAPdfEngine.Tests -- C:\some\pdfs [pwd] # also reads/extracts/copies every PDF in a folder
 ```
 
-`nuget.config` clears all package sources, which proves the build needs nothing from NuGet. Delete that file if you later want to add packages.
+The library has no package references. The only package the build restores is Microsoft's `NETStandard.Library` reference package, which the .NET SDK uses to compile any .NET Standard 2.0 project; it is needed at build time only and is not shipped with the DLL. The samples and tests run on .NET 8.
 
 ## Feature matrix (compared with iText 7)
 
@@ -111,7 +122,7 @@ dotnet run --project tests/MiniPdf.Tests -- C:\some\pdfs [pwd] # also reads/extr
 ## HTML to PDF
 
 ```csharp
-using MiniPdf.Html;
+using AIAPdfEngine.Html;
 
 // one line
 HtmlConverter.ConvertToPdf(new FileInfo("statement.html"), new FileInfo("statement.pdf"));
@@ -139,7 +150,7 @@ out the same as before (screen media, 36pt margins, no shrink-to-fit, unknown ta
 var props = new ConverterProperties().SetRenderingMode(HtmlRenderingMode.PdfHtml);   // CLI: HtmlToPdf in.html out.pdf --pdfhtml
 ```
 
-The output is a normal MiniPdf document, so merging (`PdfMerger`), stamping, encryption and text extraction all work with it. Fonts load from `@font-face { src: url(...) }` or from the `FontProvider`. Every registered font is also used as an automatic fallback, so Khmer text renders even when the CSS says `font-family: Arial`.
+The output is a normal AIAPdfEngine document, so merging (`PdfMerger`), stamping, encryption and text extraction all work with it. Fonts load from `@font-face { src: url(...) }` or from the `FontProvider`. Every registered font is also used as an automatic fallback, so Khmer text renders even when the CSS says `font-family: Arial`.
 
 **Supported HTML**
 * Text and inline elements:
@@ -189,7 +200,7 @@ doc.Add(new Paragraph("Policy No. / លេខបណ្ណសន្យា: AIA-20
 
 Shaping happens automatically for any embedded TrueType/OpenType font whenever the text contains Khmer, both in the layout engine and in `PdfCanvas.ShowText`. There is nothing to switch on.
 
-How it works (`src/MiniPdf/Kernel/Font/Shaping`):
+How it works (`src/AIAPdfEngine/Kernel/Font/Shaping`):
 
 * `OpenTypeTables.cs` parses GSUB, GPOS and GDEF:
   * GSUB: single, multiple, alternate, ligature, context and chaining-context lookups, plus extensions.
@@ -207,13 +218,13 @@ How it works (`src/MiniPdf/Kernel/Font/Shaping`):
   * `abvm/blwm/mark/mkmk/dist/kern` positioning
 * In the PDF, shaped text is written as a positioned `TJ` and wrapped in `/ActualText`. Copy/paste and text extraction therefore return the original logical Khmer text, and the ToUnicode map is still filled for viewers that ignore `/ActualText`.
 
-**Verification.** The shaper was compared glyph by glyph (glyph id, advance and mark offsets) with HarfBuzz 11 on 8 Khmer font families: Battambang, Hanuman, Kantumruy Pro, Khmer, Moul, Noto Sans Khmer, Noto Serif Khmer and Siemreap. The test set was a corpus of real phrases plus 5,500 random valid and invalid syllable strings per font, about 44,000 strings in total, with **0 differences in Khmer shaping**. One corpus line differed in Kantumruy, but only in the kerning of the Latin letters "(COI)" inside a Khmer sentence: HarfBuzz kerns them as part of the Khmer run, while MiniPdf leaves Latin unkerned. One method note: HarfBuzz prefers an Apple `morx` table when a font has one (Khmer.ttf and Siemreap.ttf do), so those two were compared on their OpenType tables. `tests/MiniPdf.Tests` keeps a set of HarfBuzz reference results as regression tests.
+**Verification.** The shaper was compared glyph by glyph (glyph id, advance and mark offsets) with HarfBuzz 11 on 8 Khmer font families: Battambang, Hanuman, Kantumruy Pro, Khmer, Moul, Noto Sans Khmer, Noto Serif Khmer and Siemreap. The test set was a corpus of real phrases plus 5,500 random valid and invalid syllable strings per font, about 44,000 strings in total, with **0 differences in Khmer shaping**. One corpus line differed in Kantumruy, but only in the kerning of the Latin letters "(COI)" inside a Khmer sentence: HarfBuzz kerns them as part of the Khmer run, while AIAPdfEngine leaves Latin unkerned. One method note: HarfBuzz prefers an Apple `morx` table when a font has one (Khmer.ttf and Siemreap.ttf do), so those two were compared on their OpenType tables. `tests/AIAPdfEngine.Tests` keeps a set of HarfBuzz reference results as regression tests.
 
-**Line breaking.** Khmer is usually written without spaces between words, so lines break between dictionary words, exactly like ICU (Chrome, iText): MiniPdf contains a port of ICU's Khmer break engine and ICU's Khmer word list (`src/MiniPdf/Resources`, Unicode License V3). The port gave the same breaks as ICU 74 on more than 4,400 test strings. A word wider than the line is split between syllables, never inside one. ZERO WIDTH SPACE (U+200B) is always a break opportunity and is not drawn. `TextBreaking.KhmerLineBreaking = KhmerLineBreakMode.SyllableBoundaries` breaks between any syllables instead; `SpacesOnly` breaks only at spaces and U+200B.
+**Line breaking.** Khmer is usually written without spaces between words, so lines break between dictionary words, exactly like ICU (Chrome, iText): AIAPdfEngine contains a port of ICU's Khmer break engine and ICU's Khmer word list (`src/AIAPdfEngine/Resources`, Unicode License V3). The port gave the same breaks as ICU 74 on more than 4,400 test strings. A word wider than the line is split between syllables, never inside one. ZERO WIDTH SPACE (U+200B) is always a break opportunity and is not drawn. `TextBreaking.KhmerLineBreaking = KhmerLineBreakMode.SyllableBoundaries` breaks between any syllables instead; `SpacesOnly` breaks only at spaces and U+200B.
 
 ## Verification
 
-The library was tested on Linux with .NET 8:
+The library was tested on Linux with .NET 8 and, for .NET Framework, with Mono (net472 profile), where all 16 samples produce byte-identical PDFs:
 
 * Every sample PDF passes `qpdf --check` with no warnings and renders correctly with Poppler.
 * All QR, Code 128 and EAN-13 barcodes decode back to their input with zxing-cpp.
@@ -225,5 +236,5 @@ The library was tested on Linux with .NET 8:
 * `END_PAGE` handlers run when the document is closed, not when each page is finished. Because of this, the total page count is always available in the handler. Use `START_PAGE` for content that should appear under the page content.
 * On standard fonts, `SetBold()` and `SetItalic()` switch to the real bold or italic face (for example Helvetica-Bold). On embedded fonts they are simulated, as in iText.
 * Images wider than the available area are scaled down automatically.
-* Khmer is shaped by MiniPdf's own engine (no HarfBuzz, no native code). Other complex scripts (Thai, Arabic, Indic...) would each need their own shaper module on top of the same OpenType engine.
+* Khmer is shaped by AIAPdfEngine's own engine (no HarfBuzz, no native code). Other complex scripts (Thai, Arabic, Indic...) would each need their own shaper module on top of the same OpenType engine.
 * Latin text is not kerned. iText doesn't kern by default either.
