@@ -9,3 +9,4 @@ tools/shaping/fuzz.txt
 /samples/AIAPdfEngine.Demo/assets/fonts/AIAEverest-Regular.ttf
 /samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Bold.ttf
 /samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Regular.ttf
+/--*.png

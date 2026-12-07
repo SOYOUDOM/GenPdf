@@ -46,18 +46,49 @@ public sealed class LocalResourceRetriever : IResourceRetriever
         string full;
         try { full = Path.GetFullPath(url.LocalPath); }
         catch (Exception) { return null; }
-        var comparison = NetCompat.IsWindows || NetCompat.IsMacOS ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         foreach (var root in _roots)
-            if (full.StartsWith(root, comparison)) return full;
+            if (full.StartsWith(root, NameComparison)) return full;
         return null;
     }
 
+    /// <summary>
+    /// Reads the file. The path that is opened never comes from the URL itself: starting at the allowed folder, each
+    /// folder and the file are looked up by name in the directory listing, and only a listed entry is opened. A name
+    /// that is not listed (including "..", device names or alternate data streams) is not read.
+    /// </summary>
     public byte[]? GetByteArrayByUrl(Uri url)
     {
-        var path = ResolveAllowedPath(url);
-        if (path == null) return null;
-        var info = new FileInfo(path);
-        if (!info.Exists || info.Length > MaxFileSize) return null;
-        return File.ReadAllBytes(info.FullName);
+        var full = ResolveAllowedPath(url);
+        if (full == null) return null;
+        var comparison = NameComparison;
+        foreach (var root in _roots)
+        {
+            if (!full.StartsWith(root, comparison)) continue;
+            var names = full.Substring(root.Length).Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            if (names.Length == 0) return null;
+            string dir = root;
+            for (int i = 0; i < names.Length - 1; i++)
+            {
+                var sub = Find(Directory.EnumerateDirectories(dir), names[i], comparison);
+                if (sub == null) return null;
+                dir = sub;
+            }
+            var file = Find(Directory.EnumerateFiles(dir), names[names.Length - 1], comparison);
+            if (file == null) return null;
+            var info = new FileInfo(file);
+            if (info.Length > MaxFileSize) return null;
+            return File.ReadAllBytes(file);
+        }
+        return null;
+    }
+
+    private static StringComparison NameComparison => NetCompat.IsWindows || NetCompat.IsMacOS ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>The listed entry whose name equals <paramref name="name"/>, else null.</summary>
+    private static string? Find(IEnumerable<string> entries, string name, StringComparison comparison)
+    {
+        foreach (var e in entries)
+            if (string.Equals(Path.GetFileName(e), name, comparison)) return e;
+        return null;
     }
 }

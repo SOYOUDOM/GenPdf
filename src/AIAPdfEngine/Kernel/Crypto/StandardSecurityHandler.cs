@@ -78,24 +78,25 @@ internal sealed class StandardSecurityHandler
         }
         else
         {
-            // Revision 3 (RC4-128) and 4 (AES-128) share the key derivation.
+            // Revision 3 (RC4-128) and 4 (AES-128) share the key derivation (MD5/RC4: AIAPdfEngine.LegacyEncryption).
+            LegacyEncryption.EnsureEnabled();
             var userPad = PadPassword(userPassword);
             var ownerPad = PadPassword(ownerPassword);
-            var hash = NetCompat.Md5(ownerPad);
-            for (int i = 0; i < 50; i++) hash = NetCompat.Md5(hash);
+            var hash = LegacyEncryption.Md5(ownerPad);
+            for (int i = 0; i < 50; i++) hash = LegacyEncryption.Md5(hash);
             var okey = hash.Take(16).ToArray();
-            var oValue = Rc4(okey, userPad);
-            for (int i = 1; i <= 19; i++) oValue = Rc4(XorKey(okey, i), oValue);
+            var oValue = LegacyEncryption.Rc4(okey, userPad);
+            for (int i = 1; i <= 19; i++) oValue = LegacyEncryption.Rc4(XorKey(okey, i), oValue);
 
             var buf = new MemoryStream();
             buf.Write(userPad); buf.Write(oValue); buf.Write(BitConverter.GetBytes(p)); buf.Write(documentId);
             if (!encryptMetadata && _type == EncryptionConstants.ENCRYPTION_AES_128) buf.Write(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF });
-            var k = NetCompat.Md5(buf.ToArray());
-            for (int i = 0; i < 50; i++) k = NetCompat.Md5(k.Take(16).ToArray());
+            var k = LegacyEncryption.Md5(buf.ToArray());
+            for (int i = 0; i < 50; i++) k = LegacyEncryption.Md5(k.Take(16).ToArray());
             _key = k.Take(16).ToArray();
-            var uHash = NetCompat.Md5(Concat(Pad, documentId));
-            var uValue = Rc4(_key, uHash);
-            for (int i = 1; i <= 19; i++) uValue = Rc4(XorKey(_key, i), uValue);
+            var uHash = LegacyEncryption.Md5(Concat(Pad, documentId));
+            var uValue = LegacyEncryption.Rc4(_key, uHash);
+            for (int i = 1; i <= 19; i++) uValue = LegacyEncryption.Rc4(XorKey(_key, i), uValue);
             uValue = Concat(uValue, new byte[16]);
 
             bool aes = _type == EncryptionConstants.ENCRYPTION_AES_128;
@@ -120,8 +121,8 @@ internal sealed class StandardSecurityHandler
         src[_key.Length] = (byte)objNum; src[_key.Length + 1] = (byte)(objNum >> 8); src[_key.Length + 2] = (byte)(objNum >> 16);
         src[_key.Length + 3] = (byte)gen; src[_key.Length + 4] = (byte)(gen >> 8);
         if (_type == EncryptionConstants.ENCRYPTION_AES_128) Encoding.ASCII.GetBytes("sAlT").CopyTo(src, _key.Length + 5);
-        var objKey = NetCompat.Md5(src).Take(Math.Min(_key.Length + 5, 16)).ToArray();
-        return _type == EncryptionConstants.ENCRYPTION_AES_128 ? AesCbcEncrypt(objKey, data) : Rc4(objKey, data);
+        var objKey = LegacyEncryption.Md5(src).Take(Math.Min(_key.Length + 5, 16)).ToArray();
+        return _type == EncryptionConstants.ENCRYPTION_AES_128 ? AesCbcEncrypt(objKey, data) : LegacyEncryption.Rc4(objKey, data);
     }
 
     // ---- primitives -------------------------------------------------------------------------
@@ -161,25 +162,6 @@ internal sealed class StandardSecurityHandler
             if (done >= 64 && e[^1] <= done - 32) break;
         }
         return k.Take(32).ToArray();
-    }
-
-    internal static byte[] Rc4(byte[] key, byte[] data)
-    {
-        var s = new byte[256];
-        for (int i = 0; i < 256; i++) s[i] = (byte)i;
-        for (int i = 0, j = 0; i < 256; i++)
-        {
-            j = (j + s[i] + key[i % key.Length]) & 255;
-            (s[i], s[j]) = (s[j], s[i]);
-        }
-        var r = new byte[data.Length];
-        for (int n = 0, i = 0, j = 0; n < data.Length; n++)
-        {
-            i = (i + 1) & 255; j = (j + s[i]) & 255;
-            (s[i], s[j]) = (s[j], s[i]);
-            r[n] = (byte)(data[n] ^ s[(s[i] + s[j]) & 255]);
-        }
-        return r;
     }
 
     private static byte[] PadPassword(byte[] pw)

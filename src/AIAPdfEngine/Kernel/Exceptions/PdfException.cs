@@ -12,3 +12,9 @@ public class BadPasswordException : PdfException
 {
     public BadPasswordException(string message) : base(message) { }
 }
+
+/// <summary>Thrown when a document uses an encryption method that is not enabled (see <c>LegacyEncryption</c>).</summary>
+public class UnsupportedEncryptionException : PdfException
+{
+    public UnsupportedEncryptionException(string message) : base(message) { }
+}

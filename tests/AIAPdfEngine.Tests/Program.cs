@@ -24,6 +24,9 @@ void Test(string name, Action body)
 }
 void Assert(bool cond, string msg) { if (!cond) throw new Exception(msg); }
 
+// RC4 / AES-128 (MD5 key derivation) live in the optional AIAPdfEngine.LegacyEncryption add-on
+AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Enable();
+
 byte[] Make(Action<Document> build, WriterProperties? props = null)
 {
     var ms = new MemoryStream();
@@ -942,6 +945,69 @@ Test("No System.Random / HttpClient in the library; file IDs and subset tags use
     byte[] Id() { var ms = new MemoryStream(); using (var d = new PdfDocument(new PdfWriter(ms))) d.AddNewPage(); using var r = new PdfDocument(new PdfReader(ms.ToArray())); return ((PdfString)r.GetReader()!.GetTrailer().GetAsArray(PdfName.ID)!.Get(0)).GetValueBytes(); }
     var a = Id(); var b = Id();
     Assert(a.Length == 16 && !a.SequenceEqual(b), "ids");
+});
+
+Test("Legacy encryption is off without the add-on: clear error, AES-256 still works, the scanner still inspects", () =>
+{
+    var legacyJs = Make(d => { d.GetPdfDocument().SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfAction.CreateJavaScript("app.alert(1)")); d.Add(new Paragraph("x")); },
+        new WriterProperties().SetStandardEncryption(null, "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.STANDARD_ENCRYPTION_128));
+    var legacyUser = Make(d => d.Add(new Paragraph("x")),
+        new WriterProperties().SetStandardEncryption("1234", "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_128));
+    AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Disable();
+    try
+    {
+        bool threw = false;
+        try { Make(d => d.Add(new Paragraph("x")), new WriterProperties().SetStandardEncryption("u", "o", 0, EncryptionConstants.STANDARD_ENCRYPTION_128)); }
+        catch (UnsupportedEncryptionException) { threw = true; }
+        Assert(threw, "writing RC4 without the add-on");
+        threw = false;
+        try { Text(legacyJs); } catch (UnsupportedEncryptionException) { threw = true; }
+        Assert(threw, "reading RC4 without the add-on");
+        var aes = Make(d => d.Add(new Paragraph("secret")), new WriterProperties().SetStandardEncryption("u", "o", 0, EncryptionConstants.ENCRYPTION_AES_256));
+        Assert(Text(aes, "u").Contains("secret"), "AES-256 without the add-on");
+        Assert(PdfSecurityScanner.FindDangerousFeatures(legacyJs).SequenceEqual(new[] { "OpenAction executes JavaScript" }), "scan of RC4 file without decryption");
+        Assert(PdfSecurityScanner.FindDangerousFeatures(legacyUser).Count == 0, "user-password AES-128 file");
+    }
+    finally { AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Enable(); }
+    Assert(Text(legacyJs).Contains("x"), "readable again with the add-on");
+});
+
+Test("Core DLL references no MD5, HttpClient, WebClient, System.Random or Process (static-analysis rules)", () =>
+{
+    using var pe = new System.Reflection.PortableExecutable.PEReader(File.OpenRead(typeof(PdfDocument).Assembly.Location));
+    var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+    var types = md.TypeReferences.Select(h => md.GetTypeReference(h)).Select(t => md.GetString(t.Namespace) + "." + md.GetString(t.Name)).ToList();
+    var banned = new[] { "System.Security.Cryptography.MD5", "System.Security.Cryptography.SHA1", "System.Net.Http.HttpClient", "System.Net.WebClient",
+        "System.Random", "System.Diagnostics.Process" };
+    var hits = types.Where(banned.Contains).ToList();
+    Assert(hits.Count == 0, string.Join(", ", hits));
+});
+
+Test("LocalResourceRetriever opens only files found by listing the allowed folder", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "aiapdf-walk-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+    File.WriteAllText(Path.Combine(root, "a", "b", "c.txt"), "deep");
+    try
+    {
+        var r = new AIAPdfEngine.Html.LocalResourceRetriever(root);
+        Assert(r.GetByteArrayByUrl(new Uri(Path.Combine(root, "a", "b", "c.txt"))) is { Length: 4 }, "nested file");
+        Assert(r.GetByteArrayByUrl(new Uri(Path.Combine(root, "a", "missing.txt"))) == null, "missing file");
+        Assert(r.GetByteArrayByUrl(new Uri(Path.Combine(root, "a", "b"))) == null, "a folder is not a file");
+        Assert(r.GetByteArrayByUrl(new Uri(Path.Combine(root, "a", "b", "c.txt") + ":stream")) == null, "alternate data stream name");
+    }
+    finally { Directory.Delete(root, true); }
+});
+
+Test("Third-party encrypted files with object streams (qpdf, owner password only) open and keep their open action", () =>
+{
+    // fixtures: qpdf --encrypt "" owner 128|256 --use-aes=y -- --object-streams=generate (contain a harmless app.alert open action)
+    foreach (var f in new[] { "qpdf_aes128_objstm.pdf", "qpdf_aes256_objstm.pdf" })
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "fixtures", f));
+        Assert(Text(bytes).Contains("Uploaded document"), f + ": text");
+        Assert(PdfSecurityScanner.FindDangerousFeatures(bytes).SequenceEqual(new[] { "OpenAction executes JavaScript" }), f + ": scan");
+    }
 });
 
 // ---- external files ---------------------------------------------------------------------------------

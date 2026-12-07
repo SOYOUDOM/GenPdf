@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AIAPdfEngine.LegacyEncryption</RootNamespace>
+    <AssemblyName>AIAPdfEngine.LegacyEncryption</AssemblyName>
+    <Version>1.0.0</Version>
+    <Description>Optional add-on for AIAPdfEngine: legacy PDF encryption (RC4, AES-128; MD5 key derivation per ISO 32000-1 7.6.3.3). Only needed to read or write PDFs encrypted that way.</Description>
+    <PackageId>AIAPdfEngine.LegacyEncryption</PackageId>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AIAPdfEngine\AIAPdfEngine.csproj" />
+  </ItemGroup>
+
+</Project>

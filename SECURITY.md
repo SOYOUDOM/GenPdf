@@ -5,30 +5,29 @@
 | CWE | Where | Status |
 |---|---|---|
 | 918 Server-Side Request Forgery | HTML converter downloaded http(s) images/CSS/fonts named in the HTML | **Fixed.** The library contains no HTTP client. Resources are loaded by an `IResourceRetriever`; the default one reads local files only. Applications that need remote resources implement the interface themselves, with their own host allow-list. |
-| 73 External Control of File Name or Path | HTML converter read files named in the HTML (`<img src>`, `<link href>`, `@font-face url()`) | **Fixed.** `LocalResourceRetriever` resolves the full path and reads it only when it lies inside an allowed folder (default: the base folder given by the caller; `<base href>` in the HTML cannot change it). `../` escapes, absolute paths, `file:` URLs elsewhere, UNC shares and files over 50 MB are refused. |
-| 331 Insufficient Entropy | `System.Random` for font subset tags | **Fixed.** Subset tags and PDF file identifiers use `RandomNumberGenerator`. The library no longer uses `System.Random`. |
-| 327 Broken or Risky Cryptographic Algorithm | unused `MD5.Create()` in the security handler | **Fixed** (removed). The file identifier no longer uses MD5 either. |
-| 327 Broken or Risky Cryptographic Algorithm | `NetCompat.Md5` | **Mitigation by design** (see below). |
+| 73 External Control of File Name or Path | HTML converter read files named in the HTML (`<img src>`, `<link href>`, `@font-face url()`) | **Fixed.** `LocalResourceRetriever` checks that the full path lies inside an allowed folder (default: the base folder given by the caller; `<base href>` in the HTML cannot change it). It then never opens a path built from the URL. Starting at the allowed folder, it looks up each folder and the file by name in the directory listing and opens only the listed entry. `../` escapes, absolute paths, `file:` URLs elsewhere, UNC shares, alternate data streams and files over 50 MB are refused. |
+| 331 Insufficient Entropy | `System.Random` for font subset tags | **Fixed.** Subset tags and PDF file identifiers use `RandomNumberGenerator`. |
+| 327 Broken or Risky Cryptographic Algorithm | MD5 (and RC4) of the legacy PDF security handler | **Removed from the library.** See below. |
 
-### MD5 (CWE-327) – proposed mitigation
+A test (`Core DLL references no MD5, HttpClient, ...`) fails the build's test run if `AIAPdfEngine.dll` references
+`MD5`, `SHA1`, `HttpClient`, `WebClient`, `System.Random` or `Process`.
 
-`MD5` is called in exactly one place, `Compat/NetCompat.cs` (`NetCompat.Md5`). It is used only by the PDF *standard security
-handler* revisions 2–4 (RC4 and AES-128 encryption). ISO 32000-1 §7.6.3.3 (Algorithms 2–7) defines the key derivation of
-these revisions with MD5, so a PDF reader must use MD5 to open such files. Many existing PDFs (bank statements, forms with
-print restrictions) are encrypted this way, often with an empty user password. Removing MD5 would mean these files can no
-longer be read, scanned (`PdfSecurityScanner`) or processed.
+### Legacy PDF encryption (MD5 / RC4)
 
-MD5 is not used to protect data produced by applications using this library:
+ISO 32000-1 §7.6.3.3 defines the keys of the standard security handler revisions 2–4 (RC4-40, RC4-128, AES-128) with
+MD5, and RC4 as their cipher. `AIAPdfEngine.dll` contains neither. New documents are encrypted with AES-256 (revision 6,
+SHA-256/384/512 key derivation).
 
-* New documents should be encrypted with `EncryptionConstants.ENCRYPTION_AES_256` (revision 6: AES-256 with SHA-256/384/512
-  key derivation, no MD5). All samples do this. RC4/AES-128 output is written only when the caller explicitly requests it,
-  for compatibility with very old viewers.
-* MD5 is never used for passwords, signatures, integrity checks or identifiers.
+Applications that must open existing PDFs encrypted the old way can reference the optional
+`AIAPdfEngine.LegacyEncryption.dll` and call `LegacyEncryptionSupport.Enable()`. Typical examples are older statements
+protected by an owner password. The add-on also lets them write such files for very old viewers. Without the add-on these
+files throw `UnsupportedEncryptionException`. `PdfSecurityScanner.FindDangerousFeatures` still inspects them, because PDF
+never encrypts the document structure.
 
-Suggested mitigation text: *"MD5 is required by ISO 32000-1 §7.6.3.3 to derive keys for legacy PDF encryption (standard
-security handler R2–R4). It is used only to open existing legacy-encrypted PDFs, or to write them when explicitly
-requested. Applications encrypt new documents with AES-256 (R6, SHA-2), which does not use MD5. MD5 is not used for
-authentication, integrity or password storage."*
+If an application deploys the add-on, a scanner will report its MD5 use (CWE-327). Suggested mitigation text: *"MD5 and
+RC4 are required by ISO 32000-1 §7.6.3.3 to open PDF files encrypted with the legacy standard security handler (R2–R4).
+They are used only for that, in a separate optional assembly. New documents are encrypted with AES-256 (R6, SHA-2). MD5
+is not used for authentication, integrity or password storage."*
 
 ## Checking uploaded PDFs
 

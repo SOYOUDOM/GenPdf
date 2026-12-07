@@ -9,6 +9,8 @@ namespace AIAPdfEngine.Kernel.Pdf;
 public class ReaderProperties
 {
     internal byte[]? Password;
+    /// <summary>Internal (security scan): load encrypted files whose method is not enabled without decrypting them.</summary>
+    internal bool SkipUnsupportedDecryption;
     public ReaderProperties SetPassword(byte[] password) { Password = password; return this; }
     public ReaderProperties SetPassword(string password) { Password = Encoding.UTF8.GetBytes(password); return this; }
 }
@@ -27,6 +29,8 @@ public class PdfReader : IDisposable
     private bool _loaded;
     private Decryptor? _decryptor;
     public bool Rebuilt { get; private set; }
+    /// <summary>True when the file was loaded without decrypting it (see ReaderProperties.SkipUnsupportedDecryption).</summary>
+    internal bool StructureOnly { get; private set; }
 
     internal PdfDictionary Catalog { get; private set; } = new();
     internal PdfDictionary? Info { get; private set; }
@@ -85,6 +89,12 @@ public class PdfReader : IDisposable
                 {
                     // Viewers open files whose user password is empty even when another password is supplied.
                     _decryptor = new Decryptor(enc, id0, Array.Empty<byte>());
+                }
+                catch (UnsupportedEncryptionException) when (_props.SkipUnsupportedDecryption)
+                {
+                    // structure-only reading: dictionaries, names and numbers are never encrypted (strings/streams stay encrypted)
+                    _decryptor = null;
+                    StructureOnly = true;
                 }
             }
         }
@@ -204,6 +214,7 @@ public class PdfReader : IDisposable
     // ---- objects --------------------------------------------------------------------------------------
 
     private readonly Dictionary<int, PdfObject> _raw = new();
+    private readonly HashSet<int> _decrypted = new(); // objects already decrypted in place
     private readonly Dictionary<int, (List<(int num, int off)> index, byte[] data)> _objStreams = new();
 
     /// <summary>Loads an object without resolving references.</summary>
@@ -227,7 +238,7 @@ public class PdfReader : IDisposable
         if (_objects.ContainsKey(num)) return;
         var o = LoadRaw(num);
         if (o == null || o is PdfKeyword) return;
-        if (_decryptor != null && num != _encryptObjNum && _xref[num].type == 1) Decrypt(o, num, _xref[num].b, top: true);
+        if (_decryptor != null && num != _encryptObjNum && _xref[num].type == 1 && _decrypted.Add(num)) Decrypt(o, num, _xref[num].b, top: true);
         o.IndirectFlag = true;
         _objects[num] = o;
     }
@@ -254,7 +265,8 @@ public class PdfReader : IDisposable
         if (!_objStreams.TryGetValue(stmNum, out var os))
         {
             if (LoadRaw(stmNum) is not PdfStream stm) return null;
-            if (_decryptor != null) stm.SetEncodedBytes(_decryptor.DecryptStream(stm.GetEncodedBytes(), stmNum, 0));
+            // decrypt once: the object stream may already have been loaded (and decrypted) as an object of its own
+            if (_decryptor != null && _decrypted.Add(stmNum)) Decrypt(stm, stmNum, _xref.TryGetValue(stmNum, out var se) ? se.b : 0, top: true);
             var data = stm.GetBytes();
             int n = stm.GetAsInt(PdfName.N) ?? 0, first = stm.GetAsInt(PdfName.First) ?? 0;
             var t = new PdfTokenizer(data);
@@ -427,35 +439,36 @@ public class PdfReader : IDisposable
                 return;
             }
 
+            LegacyEncryption.EnsureEnabled(); // revisions 2-4: MD5/RC4 (AIAPdfEngine.LegacyEncryption)
             int len = _r == 2 ? 5 : (enc.GetAsInt("Length") ?? 40) / 8;
             byte[] KeyFromUserPad(byte[] userPad)
             {
                 var buf = StandardSecurityHandler.Concat(userPad, o, BitConverter.GetBytes(p), id0,
                     _r >= 4 && !EncryptMetadata ? new byte[] { 0xFF, 0xFF, 0xFF, 0xFF } : Array.Empty<byte>());
-                var k = NetCompat.Md5(buf);
-                if (_r >= 3) for (int i = 0; i < 50; i++) k = NetCompat.Md5(k.Take(len).ToArray());
+                var k = LegacyEncryption.Md5(buf);
+                if (_r >= 3) for (int i = 0; i < 50; i++) k = LegacyEncryption.Md5(k.Take(len).ToArray());
                 return k.Take(len).ToArray();
             }
             bool CheckUser(byte[] key)
             {
-                if (_r == 2) return StandardSecurityHandler.Rc4(key, Pad).SequenceEqual(u.Take(32));
-                var x = StandardSecurityHandler.Rc4(key, NetCompat.Md5(StandardSecurityHandler.Concat(Pad, id0)));
-                for (int i = 1; i <= 19; i++) x = StandardSecurityHandler.Rc4(key.Select(b => (byte)(b ^ i)).ToArray(), x);
+                if (_r == 2) return LegacyEncryption.Rc4(key, Pad).SequenceEqual(u.Take(32));
+                var x = LegacyEncryption.Rc4(key, LegacyEncryption.Md5(StandardSecurityHandler.Concat(Pad, id0)));
+                for (int i = 1; i <= 19; i++) x = LegacyEncryption.Rc4(key.Select(b => (byte)(b ^ i)).ToArray(), x);
                 return x.SequenceEqual(u.Take(16));
             }
             var padded = PadPw(password);
             var candidate = KeyFromUserPad(padded);
             if (CheckUser(candidate)) { _key = candidate; return; }
             // Try as owner password
-            var oh = NetCompat.Md5(padded);
-            if (_r >= 3) for (int i = 0; i < 50; i++) oh = NetCompat.Md5(oh);
+            var oh = LegacyEncryption.Md5(padded);
+            if (_r >= 3) for (int i = 0; i < 50; i++) oh = LegacyEncryption.Md5(oh);
             var okey = oh.Take(len).ToArray();
             byte[] up;
-            if (_r == 2) up = StandardSecurityHandler.Rc4(okey, o.Take(32).ToArray());
+            if (_r == 2) up = LegacyEncryption.Rc4(okey, o.Take(32).ToArray());
             else
             {
                 up = o.Take(32).ToArray();
-                for (int i = 19; i >= 0; i--) up = StandardSecurityHandler.Rc4(okey.Select(b => (byte)(b ^ i)).ToArray(), up);
+                for (int i = 19; i >= 0; i--) up = LegacyEncryption.Rc4(okey.Select(b => (byte)(b ^ i)).ToArray(), up);
             }
             candidate = KeyFromUserPad(up);
             if (!CheckUser(candidate)) throw new BadPasswordException("Bad user or owner password.");
@@ -488,8 +501,8 @@ public class PdfReader : IDisposable
             bool aes = method == "AESV2";
             var src = StandardSecurityHandler.Concat(_key, new[] { (byte)num, (byte)(num >> 8), (byte)(num >> 16), (byte)gen, (byte)(gen >> 8) },
                 aes ? Encoding.ASCII.GetBytes("sAlT") : Array.Empty<byte>());
-            var objKey = NetCompat.Md5(src).Take(Math.Min(_key.Length + 5, 16)).ToArray();
-            return aes ? AesCbc(objKey, data) : StandardSecurityHandler.Rc4(objKey, data);
+            var objKey = LegacyEncryption.Md5(src).Take(Math.Min(_key.Length + 5, 16)).ToArray();
+            return aes ? AesCbc(objKey, data) : LegacyEncryption.Rc4(objKey, data);
         }
 
         private static byte[] AesCbc(byte[] key, byte[] data)

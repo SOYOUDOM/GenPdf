@@ -8,15 +8,18 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
   If something truly cannot be done without a package, stop and ask; only MIT-licensed packages are acceptable.
 - The library targets **netstandard2.0** so .NET Framework apps can use it. Only use APIs that exist in .NET Standard 2.0
   (no `Span`/`AsSpan`, `MathF`, `ZLibStream`, `X.HashData`, `Encoding.Latin1`, `Math.Clamp`, `TryAdd`, `string.StartsWith(char)` from
-  the framework...). `Compat/NetCompat.cs` has internal stand-ins (`NetCompat.Md5/Sha256/RandomBytes/Latin1/Clamp/ZlibCompress`,
+  the framework...). `Compat/NetCompat.cs` has internal stand-ins (`NetCompat.Sha256/RandomBytes/Latin1/Clamp/ZlibCompress`,
   `MathF`, `ReferenceEqualityComparer`, extension methods) and `Compat/LanguagePolyfills.cs` the compiler types for `init`,
   records, ranges (`s[1..]`, `a[^1]`) and nullable attributes. Array range slicing (`arr[1..3]`) is not available – use `SubArray`.
   Samples/tests/tools stay on net8.0. To check .NET Framework behaviour, build a net472 exe with the Demo sources and run it with Mono.
 - `nuget.config` keeps nuget.org only for the SDK's `NETStandard.Library` reference package (build time only). Do not add packages.
 - **Security scan (Veracode) rules**: no `HttpClient`/`WebClient`/`System.Random`/`Process` in the library. HTML resources
   go through `IResourceRetriever` (`Html/ResourceRetriever.cs`; default `LocalResourceRetriever` = base folder only, fixed at
-  construction so `<base href>` cannot widen it). MD5 exists only in `NetCompat.Md5` for the legacy PDF security handler
-  (ISO 32000 R2–R4); never use it for anything else. Random values (file IDs, subset tags) = `NetCompat.RandomBytes`. See SECURITY.md.
+  construction so `<base href>` cannot widen it; it opens only paths found by listing the allowed folders, never a path
+  built from the URL). **No MD5/RC4/SHA-1 in the core DLL**: the legacy security handler (R2–R4: RC4, AES-128) calls
+  `Kernel/Crypto/LegacyEncryption` (`ILegacyEncryptionAlgorithms`), implemented by the separate assembly
+  `src/AIAPdfEngine.LegacyEncryption` (`LegacyEncryptionSupport.Enable()`; tests enable it). A test checks the core DLL's
+  type references for banned APIs. Random values (file IDs, subset tags) = `NetCompat.RandomBytes`. See SECURITY.md.
 - Keep the iText-like public API (fluent setters returning the element, `PdfDocument/PdfWriter/Document/Paragraph/Table/Cell...`).
 - Build must stay at **0 warnings, 0 errors**. Do not break existing samples or tests.
 - Every change gets verified (see "Verification") before it is reported as done.
@@ -42,7 +45,7 @@ no test framework package. Add new tests there.
 | `Kernel/Canvas` | `PdfCanvas` (all graphics/text operators), `PdfFormXObject`, `PdfImageXObject`, `PdfExtGState`, `PdfShading` |
 | `Kernel/Font` | Standard-14 metrics, `PdfType1Font`, `PdfType0Font` (Identity-H, subsetting, ToUnicode, shaped output), `TrueTypeFont` (sfnt parser + glyf subsetter), `PdfFontFactory` |
 | `Kernel/Font/Shaping` | OpenType engine: `OpenTypeTables.cs` (GSUB/GPOS/GDEF parse), `LayoutEngine.cs` (`LookupApplier`: HarfBuzz-compatible lookup application), `KhmerShaper.cs` (+ `TextShaper` entry point) |
-| `Kernel/Crypto` | Standard security handler: RC4-128, AES-128 (R4), AES-256 (R6) |
+| `Kernel/Crypto` | Standard security handler: AES-256 (R6); RC4-128 / AES-128 (R2–R4) only with the LegacyEncryption add-on |
 | `Kernel/Parser` | Text extraction (`PdfCanvasProcessor`, Location/Simple strategies, ToUnicode, Type3, `/ActualText`) |
 | `Kernel/Utils` | `PdfMerger`, `PdfSecurityScanner.FindDangerousFeatures` (catalog /OpenAction JavaScript/Launch, unreadable files; user-password files pass) |
 | `Kernel/Exceptions` | `PdfException`, `BadPasswordException` (iText namespace) |
@@ -55,7 +58,9 @@ no test framework package. Add new tests there.
 ## Architecture notes (read before editing)
 - **Writer**: objects are numbered at write time by walking from the catalog/info/encrypt dicts; anything reachable and
   marked `IndirectFlag` (streams always) becomes an indirect object. Unreachable objects are simply not written.
-- **Reader**: loads all objects eagerly, then replaces `PdfIndirectReference`s with real objects. Stamping mode
+- **Reader**: an object is decrypted at most once (`_decrypted`): object streams are decrypted either as an object or when
+  their contents are loaded, whichever comes first (third-party files, e.g. qpdf AES + object streams).
+  Loads all objects eagerly, then replaces `PdfIndirectReference`s with real objects. Stamping mode
   (`new PdfDocument(reader, writer)`) rewrites the whole file (no incremental update).
 - **Catalog**: `PdfDocument.GetCatalog()` returns a `PdfCatalog` wrapper like iText (`GetPdfObject()` = the dictionary).
   `PdfReader.SetUnethicalReading` exists for iText compatibility only (permissions are never enforced when reading).
