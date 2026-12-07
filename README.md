@@ -35,14 +35,14 @@ AIAPdfEngine.sln
 │  ├─ Kernel/Font/Shaping       OpenType layout engine (GSUB/GPOS/GDEF) + Khmer shaper
 │  ├─ Kernel/Crypto             RC4-128, AES-128, AES-256 standard security handler
 │  ├─ Kernel/Parser             text extraction
-│  ├─ Kernel/Utils              PdfMerger
+│  ├─ Kernel/Utils              PdfMerger, PdfSecurityScanner (dangerous-feature check for uploads)
 │  ├─ IO/Image                  JPEG, PNG (all colour types, alpha, interlaced), BMP
 │  ├─ Layout                    Document, Canvas, Paragraph, Text, Table, List, Image, Div ...
 │  ├─ Html                      HTML + CSS → PDF (parser, CSS cascade, FontProvider, HtmlConverter)
 │  ├─ Forms                     AcroForm creation, filling and flattening
 │  ├─ Barcodes                  QR code, Code 128, EAN-13
 │  └─ Compat                    stand-ins for newer .NET APIs (zlib, hashing, MathF ...) used on .NET Standard 2.0
-├─ samples/AIAPdfEngine.Demo/        16 runnable samples (one PDF each); assets/html has the HTML inputs,
+├─ samples/AIAPdfEngine.Demo/        17 runnable samples (one PDF each); assets/html has the HTML inputs,
 │                               assets/fonts has Battambang (SIL OFL)
 └─ tests/AIAPdfEngine.Tests/         self-checking tests (plain console app, no test framework)
 ```
@@ -51,7 +51,7 @@ AIAPdfEngine.sln
 
 ```bash
 dotnet build
-dotnet run --project samples/AIAPdfEngine.Demo -- ./output          # writes 01_HelloWorld.pdf ... 16_HtmlKhmerCertificate.pdf
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output          # writes 01_HelloWorld.pdf ... 17_SecurityScan.pdf
 dotnet run --project tests/AIAPdfEngine.Tests                       # round-trip tests
 dotnet run --project tests/AIAPdfEngine.Tests -- C:\some\pdfs [pwd] # also reads/extracts/copies every PDF in a folder
 ```
@@ -224,12 +224,33 @@ How it works (`src/AIAPdfEngine/Kernel/Font/Shaping`):
 
 ## Verification
 
-The library was tested on Linux with .NET 8 and, for .NET Framework, with Mono (net472 profile), where all 16 samples produce byte-identical PDFs:
+The library was tested on Linux with .NET 8 and, for .NET Framework, with Mono (net472 profile), where all samples produce byte-identical PDFs:
 
 * Every sample PDF passes `qpdf --check` with no warnings and renders correctly with Poppler.
 * All QR, Code 128 and EAN-13 barcodes decode back to their input with zxing-cpp.
 * The reader opens files produced by LibreOffice, pdfLaTeX, Matplotlib and ReportLab. It also opens qpdf-rewritten files: linearized, object streams, QDF, RC4-40, AES-128 and AES-256 encrypted, and a file with a corrupted xref.
 * Encrypted output opens in qpdf with both the user and the owner password.
+
+## Checking uploaded PDFs for dangerous features
+
+`PdfSecurityScanner.FindDangerousFeatures` checks a PDF before your application accepts it, for example before OCR or archiving. An empty list means nothing dangerous was found. It needs no extra package.
+
+```csharp
+using AIAPdfEngine.Kernel.Utils;
+
+List<string> findings = PdfSecurityScanner.FindDangerousFeatures(uploadStream); // also: (string path), (byte[] pdf)
+if (findings.Count > 0)
+    return Reject(string.Join("; ", findings));
+// uploadStream is back at its original position: continue with it as before
+```
+
+| Finding | Meaning |
+|---|---|
+| `OpenAction executes JavaScript` | the document runs JavaScript when it is opened |
+| `OpenAction launches external application` | the document starts a program or opens a file when it is opened |
+| `Corrupted PDF Structure: <message>` | the file cannot be read as a PDF (for example a renamed picture or text file) |
+
+The check reads the stream from its start, restores the stream position afterwards and leaves the stream open. A document that needs a user password to open is not reported (it cannot be inspected); `new PdfDocument(new PdfReader(stream))` then throws `AIAPdfEngine.Kernel.Exceptions.BadPasswordException`. Sample `17_SecurityScan` runs the same uploads through an upload handler without the check and with it.
 
 ## Differences from iText worth knowing
 

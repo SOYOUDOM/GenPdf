@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using AIAPdfEngine.Kernel.Crypto;
+using AIAPdfEngine.Kernel.Exceptions;
 
 namespace AIAPdfEngine.Kernel.Pdf;
 
@@ -10,11 +11,6 @@ public class ReaderProperties
     internal byte[]? Password;
     public ReaderProperties SetPassword(byte[] password) { Password = password; return this; }
     public ReaderProperties SetPassword(string password) { Password = Encoding.UTF8.GetBytes(password); return this; }
-}
-
-public class BadPasswordException : Exception
-{
-    public BadPasswordException(string msg) : base(msg) { }
 }
 
 /// <summary>
@@ -39,10 +35,28 @@ public class PdfReader : IDisposable
     public PdfReader(Stream s, ReaderProperties? props = null) : this(ReadAll(s), props) { }
     public PdfReader(byte[] data, ReaderProperties? props = null) { _data = data; _props = props ?? new ReaderProperties(); }
 
+    /// <summary>
+    /// iText compatibility: allows reading documents whose owner password restricts permissions. AIAPdfEngine never
+    /// enforces permission flags when reading (a document that opens with the user password is always readable), so this
+    /// only records the setting.
+    /// </summary>
+    public PdfReader SetUnethicalReading(bool unethicalReading) { _unethicalReading = unethicalReading; return this; }
+    public bool IsUnethicalReading() => _unethicalReading;
+    private bool _unethicalReading;
+
     private static byte[] ReadAll(Stream s) { using var ms = new MemoryStream(); s.CopyTo(ms); return ms.ToArray(); }
 
     public PdfDictionary GetTrailer() { Load(); return _trailer; }
     public bool IsEncrypted() { Load(); return _decryptor != null; }
+    /// <summary>True when the data starts (within its first 1024 bytes) with a "%PDF-" header.</summary>
+    internal bool HasHeader()
+    {
+        int n = Math.Min(1024, _data.Length) - 5;
+        for (int i = 0; i <= n; i++)
+            if (_data[i] == '%' && _data[i + 1] == 'P' && _data[i + 2] == 'D' && _data[i + 3] == 'F' && _data[i + 4] == '-') return true;
+        return false;
+    }
+
     public string GetPdfVersion()
     {
         var m = Regex.Match(Encoding.ASCII.GetString(_data, 0, Math.Min(1024, _data.Length)), @"%PDF-(\d\.\d)");

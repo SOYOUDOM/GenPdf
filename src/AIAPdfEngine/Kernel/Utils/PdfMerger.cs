@@ -26,7 +26,7 @@ public class PdfMerger
         var map = new Dictionary<int, PdfPage>();
         var copied = from.CopyPagesTo(pages, _dest);
         for (int i = 0; i < pages.Count; i++) map[pages[i]] = copied[i];
-        if (_mergeOutlines && from.GetCatalog().GetAsDictionary(PdfName.Outlines) != null)
+        if (_mergeOutlines && from.GetCatalog().GetPdfObject().GetAsDictionary(PdfName.Outlines) != null)
         {
             var srcRoot = from.GetOutlines();
             CopyOutlines(srcRoot, _dest.GetOutlines(), from, map);

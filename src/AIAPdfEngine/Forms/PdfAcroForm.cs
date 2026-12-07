@@ -28,7 +28,7 @@ public class PdfAcroForm
     /// <summary>Returns the document's form, creating it when <paramref name="createIfMissing"/> is true.</summary>
     public static PdfAcroForm? GetAcroForm(PdfDocument doc, bool createIfMissing)
     {
-        var cat = doc.GetCatalog();
+        var cat = doc.GetCatalog().GetPdfObject();
         var dict = cat.GetAsDictionary(PdfName.AcroForm);
         if (dict == null)
         {
@@ -150,7 +150,7 @@ public class PdfAcroForm
             }
         }
         _fields.Clear();
-        _doc.GetCatalog().Remove(PdfName.AcroForm);
+        _doc.GetCatalog().GetPdfObject().Remove(PdfName.AcroForm);
     }
 }
 

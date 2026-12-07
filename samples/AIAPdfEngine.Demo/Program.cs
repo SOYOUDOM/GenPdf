@@ -23,6 +23,7 @@ var samples = new (string name, Action<string> run)[]
     ("14_HtmlKhmerStatement", Samples.HtmlKhmerStatement),
     ("15_HtmlInvoice", Samples.HtmlInvoice),
     ("16_HtmlKhmerCertificate", Samples.HtmlKhmerCertificate),
+    ("17_SecurityScan", Samples.SecurityScan),
 };
 
 foreach (var (name, run) in samples)

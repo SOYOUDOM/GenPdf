@@ -20,7 +20,7 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
 ## Commands
 ```bash
 dotnet build                                                     # whole solution
-dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 16 samples -> ./output/*.pdf
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 17 samples -> ./output/*.pdf
 dotnet run --project samples/AIAPdfEngine.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
 dotnet run --project tests/AIAPdfEngine.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
@@ -40,7 +40,8 @@ no test framework package. Add new tests there.
 | `Kernel/Font/Shaping` | OpenType engine: `OpenTypeTables.cs` (GSUB/GPOS/GDEF parse), `LayoutEngine.cs` (`LookupApplier`: HarfBuzz-compatible lookup application), `KhmerShaper.cs` (+ `TextShaper` entry point) |
 | `Kernel/Crypto` | Standard security handler: RC4-128, AES-128 (R4), AES-256 (R6) |
 | `Kernel/Parser` | Text extraction (`PdfCanvasProcessor`, Location/Simple strategies, ToUnicode, Type3, `/ActualText`) |
-| `Kernel/Utils` | `PdfMerger` |
+| `Kernel/Utils` | `PdfMerger`, `PdfSecurityScanner.FindDangerousFeatures` (catalog /OpenAction JavaScript/Launch, unreadable files; user-password files pass) |
+| `Kernel/Exceptions` | `PdfException`, `BadPasswordException` (iText namespace) |
 | `IO/Image` | JPEG (passthrough), PNG (all types, alpha → SMask, interlace), BMP |
 | `Layout` | `Document`, `Canvas`, elements (`Elements.cs`), properties, borders, `Renderer/LayoutEngine.cs` + `Renderer/LayoutModel.cs` |
 | `Forms` | AcroForm create/fill/flatten with generated appearances |
@@ -52,6 +53,8 @@ no test framework package. Add new tests there.
   marked `IndirectFlag` (streams always) becomes an indirect object. Unreachable objects are simply not written.
 - **Reader**: loads all objects eagerly, then replaces `PdfIndirectReference`s with real objects. Stamping mode
   (`new PdfDocument(reader, writer)`) rewrites the whole file (no incremental update).
+- **Catalog**: `PdfDocument.GetCatalog()` returns a `PdfCatalog` wrapper like iText (`GetPdfObject()` = the dictionary).
+  `PdfReader.SetUnethicalReading` exists for iText compatibility only (permissions are never enforced when reading).
 - **Events**: `END_PAGE` handlers run at `PdfDocument.Close()` for every page, so total page count is known (differs from iText).
 - **Layout engine**: elements → list of `LItem` (`LRow` unbreakable rows, `LBlockStart/End` for decorations, `LPageBreak`).
   `Paginator` places them; backgrounds of blocks that split across pages go to an "under" content stream.

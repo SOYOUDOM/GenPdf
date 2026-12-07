@@ -1,6 +1,7 @@
 ﻿using AIAPdfEngine.Barcodes;
 using AIAPdfEngine.Forms;
 using AIAPdfEngine.Kernel.Crypto;
+using AIAPdfEngine.Kernel.Exceptions;
 using AIAPdfEngine.Kernel.Font;
 using AIAPdfEngine.Kernel.Geom;
 using AIAPdfEngine.Kernel.Parser;
@@ -817,6 +818,65 @@ Test("FlateEncode writes standard zlib data (header + Adler-32) that the framewo
         uint adler = (b2 << 16) | a, got = (uint)(enc[^4] << 24 | enc[^3] << 16 | enc[^2] << 8 | enc[^1]);
         Assert(adler == got, $"adler size {size}");
     }
+});
+
+Test("PdfSecurityScanner: JavaScript / Launch open actions are found, clean and password-protected files pass", () =>
+{
+    byte[] Make(Action<PdfDocument>? setup, WriterProperties? props = null)
+    {
+        var ms = new MemoryStream();
+        using (var pdf = new PdfDocument(new PdfWriter(ms, props)))
+        {
+            setup?.Invoke(pdf);
+            using var doc = new Document(pdf);
+            doc.Add(new Paragraph("x"));
+        }
+        return ms.ToArray();
+    }
+    var clean = Make(null);
+    var js = Make(p => p.SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfAction.CreateJavaScript("app.alert(1)")));
+    var launch = Make(p => p.SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfAction.CreateLaunch("calc.exe")));
+    var gotoPage = Make(p => p.SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfExplicitDestination.CreateFit(p.AddNewPage())));
+    var locked = Make(null, new WriterProperties().SetStandardEncryption("1234", "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_256));
+    var lockedJs = Make(p => p.SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfAction.CreateJavaScript("app.alert(1)")),
+        new WriterProperties().SetStandardEncryption(null, "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_128));
+
+    Assert(PdfSecurityScanner.FindDangerousFeatures(clean).Count == 0, "clean");
+    Assert(PdfSecurityScanner.FindDangerousFeatures(gotoPage).Count == 0, "a GoTo open action is harmless");
+    Assert(PdfSecurityScanner.FindDangerousFeatures(js).SequenceEqual(new[] { "OpenAction executes JavaScript" }), "js");
+    Assert(PdfSecurityScanner.FindDangerousFeatures(launch).SequenceEqual(new[] { "OpenAction launches external application" }), "launch");
+    Assert(PdfSecurityScanner.FindDangerousFeatures(locked).Count == 0, "user-password file passes (option B)");
+    // owner password only (opens without a password): it is decrypted and checked
+    Assert(PdfSecurityScanner.FindDangerousFeatures(lockedJs).SequenceEqual(new[] { "OpenAction executes JavaScript" }), "owner-only encrypted js");
+
+    var junk = PdfSecurityScanner.FindDangerousFeatures(System.Text.Encoding.ASCII.GetBytes("not a pdf at all"));
+    Assert(junk.Count == 1 && junk[0].StartsWith("Corrupted PDF Structure:"), string.Join("|", junk));
+
+    // the caller's stream position is restored and the stream stays open
+    var s = new MemoryStream(js);
+    s.Position = 7;
+    PdfSecurityScanner.FindDangerousFeatures(s);
+    Assert(s.Position == 7 && s.CanRead, "stream position");
+});
+
+Test("PdfSecurityScanner: hand-written file with an indirect /OpenAction action is found", () =>
+{
+    var objs = new[]
+    {
+        "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /S /JavaScript /JS (this.print\\(\\);) >>",
+    };
+    var sb = new System.Text.StringBuilder("%PDF-1.7\n");
+    var offsets = new List<int>();
+    for (int i = 0; i < objs.Length; i++) { offsets.Add(sb.Length); sb.Append($"{i + 1} 0 obj\n{objs[i]}\nendobj\n"); }
+    int xref = sb.Length;
+    sb.Append($"xref\n0 {objs.Length + 1}\n0000000000 65535 f \n");
+    foreach (var o in offsets) sb.Append($"{o:D10} 00000 n \n");
+    sb.Append($"trailer\n<< /Size {objs.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    var f = PdfSecurityScanner.FindDangerousFeatures(System.Text.Encoding.ASCII.GetBytes(sb.ToString()));
+    Assert(f.SequenceEqual(new[] { "OpenAction executes JavaScript" }), string.Join("|", f));
 });
 
 // ---- external files ---------------------------------------------------------------------------------

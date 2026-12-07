@@ -106,7 +106,8 @@ public sealed class PdfName : PdfObject, IEquatable<PdfName>
         GoTo = new("GoTo"), Link = new("Link"), Annot = new("Annot"), Border = new("Border"), Title = new("Title"),
         First = new("First"), Last = new("Last"), Next = new("Next"), Matrix = new("Matrix"), N = new("N"), AP = new("AP"),
         DecodeParms2 = new("DP"), ColorSpace = new("ColorSpace"), BitsPerComponent = new("BitsPerComponent"),
-        PageMode = new("PageMode"), PageLayout = new("PageLayout");
+        PageMode = new("PageMode"), PageLayout = new("PageLayout"),
+        OpenAction = new("OpenAction"), AA = new("AA"), JavaScript = new("JavaScript"), JS = new("JS"), Launch = new("Launch");
 }
 
 public sealed class PdfString : PdfObject

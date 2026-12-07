@@ -135,7 +135,9 @@ public class PdfDocument : IDisposable
 
     // ---- catalog level features --------------------------------------------------------------
 
-    public PdfDictionary GetCatalog() => _catalog;
+    /// <summary>The document catalog (root dictionary); <c>GetCatalog().GetPdfObject()</c> gives the raw dictionary, as in iText.</summary>
+    public PdfCatalog GetCatalog() => _catalogWrapper ??= new PdfCatalog(_catalog);
+    private PdfCatalog? _catalogWrapper;
     public PdfDocumentInfo GetDocumentInfo() => _info;
     public PdfReader? GetReader() => _reader;
     public PdfWriter? GetWriter() => _writer;
@@ -157,7 +159,9 @@ public class PdfDocument : IDisposable
 
     public void SetPageMode(string mode) => _catalog.Put(PdfName.PageMode, new PdfName(mode));
     public void SetPageLayout(string layout) => _catalog.Put(PdfName.PageLayout, new PdfName(layout));
-    public void SetOpenAction(PdfDestination dest) => _catalog.Put(new PdfName("OpenAction"), dest.GetPdfObject());
+    public void SetOpenAction(PdfDestination dest) => _catalog.Put(PdfName.OpenAction, dest.GetPdfObject());
+    /// <summary>Runs <paramref name="action"/> when the document is opened (catalog /OpenAction).</summary>
+    public void SetOpenAction(PdfAction action) => _catalog.Put(PdfName.OpenAction, action.GetPdfObject());
     public PdfDocument SetViewerPreferences(bool displayDocTitle = true, bool fitWindow = false, bool hideToolbar = false)
     {
         var vp = new PdfDictionary();
@@ -224,4 +228,17 @@ public class PdfDocument : IDisposable
     }
 
     public void Dispose() => Close();
+}
+
+/// <summary>The document catalog (iText <c>PdfCatalog</c>): the root dictionary of a PDF.</summary>
+public class PdfCatalog
+{
+    private readonly PdfDictionary _dict;
+    internal PdfCatalog(PdfDictionary dict) => _dict = dict;
+
+    /// <summary>The catalog dictionary itself.</summary>
+    public PdfDictionary GetPdfObject() => _dict;
+    public PdfObject? Get(PdfName key) => _dict.Get(key);
+    public PdfCatalog Put(PdfName key, PdfObject value) { _dict.Put(key, value); return this; }
+    public PdfCatalog Remove(PdfName key) { _dict.Remove(key); return this; }
 }
