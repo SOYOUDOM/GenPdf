@@ -13,6 +13,10 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
   records, ranges (`s[1..]`, `a[^1]`) and nullable attributes. Array range slicing (`arr[1..3]`) is not available – use `SubArray`.
   Samples/tests/tools stay on net8.0. To check .NET Framework behaviour, build a net472 exe with the Demo sources and run it with Mono.
 - `nuget.config` keeps nuget.org only for the SDK's `NETStandard.Library` reference package (build time only). Do not add packages.
+- **Security scan (Veracode) rules**: no `HttpClient`/`WebClient`/`System.Random`/`Process` in the library. HTML resources
+  go through `IResourceRetriever` (`Html/ResourceRetriever.cs`; default `LocalResourceRetriever` = base folder only, fixed at
+  construction so `<base href>` cannot widen it). MD5 exists only in `NetCompat.Md5` for the legacy PDF security handler
+  (ISO 32000 R2–R4); never use it for anything else. Random values (file IDs, subset tags) = `NetCompat.RandomBytes`. See SECURITY.md.
 - Keep the iText-like public API (fluent setters returning the element, `PdfDocument/PdfWriter/Document/Paragraph/Table/Cell...`).
 - Build must stay at **0 warnings, 0 errors**. Do not break existing samples or tests.
 - Every change gets verified (see "Verification") before it is reported as done.
@@ -24,7 +28,7 @@ dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 17 sampl
 dotnet run --project samples/AIAPdfEngine.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
 dotnet run --project tests/AIAPdfEngine.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
-dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--pdfhtml] [--no-shrink] [--margin pt] [font.ttf|fontDir ...]  # HTML CLI
+dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--pdfhtml] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```

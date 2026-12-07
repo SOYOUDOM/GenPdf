@@ -15,6 +15,12 @@ internal static class NetCompat
     /// <summary>ISO-8859-1 (NetCompat.Latin1 on .NET 5+); built into every runtime as code page 28591.</summary>
     public static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
 
+    /// <summary>
+    /// MD5 – used ONLY for the legacy PDF standard security handler (revisions 2–4: RC4 and AES-128), whose key derivation
+    /// ISO 32000-1 7.6.3.3 (Algorithms 2–7) defines with MD5. Needed to open existing PDFs encrypted that way and to write
+    /// them when the caller explicitly asks for RC4/AES-128. Never used for integrity or authentication; AES-256
+    /// (revision 6) uses SHA-256/384/512 instead.
+    /// </summary>
     public static byte[] Md5(byte[] data) { using var h = MD5.Create(); return h.ComputeHash(data); }
     public static byte[] Sha256(byte[] data) { using var h = SHA256.Create(); return h.ComputeHash(data); }
     public static byte[] Sha384(byte[] data) { using var h = SHA384.Create(); return h.ComputeHash(data); }

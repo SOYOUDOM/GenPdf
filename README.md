@@ -142,6 +142,23 @@ Document doc = HtmlConverter.ConvertToDocument(htmlString, pdfDocument, props);
 IList<IBlockElement> elements = HtmlConverter.ConvertToElements(htmlString, props);
 ```
 
+**Images, stylesheets and fonts referenced by the HTML.** They are loaded by a resource retriever. The default one only reads files inside the base folder (`SetBaseUri`). It refuses `../` paths that leave the folder, absolute paths, `file:` URLs elsewhere, network shares and every http(s) URL. The library contains no HTTP client, so it never downloads anything by itself. `data:` URIs always work.
+
+```csharp
+// allow more local folders, e.g. templates that use url("../fonts/x.ttf")
+props.SetResourceRetriever(new LocalResourceRetriever(@"C:	emplates", @"C:onts"));
+
+// remote images: implement IResourceRetriever in your application and allow only hosts you trust
+sealed class CdnRetriever : IResourceRetriever
+{
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    readonly LocalResourceRetriever _local = new(@"C:	emplates");
+    public byte[]? GetByteArrayByUrl(Uri url) =>
+        url.Scheme == Uri.UriSchemeHttps && url.Host == "cdn.example.com" ? Http.GetByteArrayAsync(url).GetAwaiter().GetResult()
+        : _local.GetByteArrayByUrl(url);
+}
+```
+
 **Chrome or pdfHTML layout.** By default the converter imitates Chrome's "Print to PDF" (print media, 1cm margins,
 shrink-to-fit). If you are replacing iText pdfHTML in an existing application, switch to its layout rules so the pages come
 out the same as before (screen media, 36pt margins, no shrink-to-fit, unknown tags such as `<page>` ignored, iText line heights):
@@ -159,7 +176,7 @@ The output is a normal AIAPdfEngine document, so merging (`PdfMerger`), stamping
   * `a` (URL, `mailto:`, `#anchor` links to `id`s), `br`, `wbr`, `blockquote`, `hr`
 * Lists: `ul/ol/li` (nested, `start`, `type`), `dl/dt/dd`
 * Tables: `table/thead/tbody/tfoot/tr/th/td`, `caption`, `col`, `colspan`/`rowspan`. Header and footer rows repeat on every page.
-* Images: `img` from a file, a `data:` URI or http(s); PNG, JPEG and BMP.
+* Images: `img` from a file in an allowed folder, a `data:` URI or your own `IResourceRetriever` (e.g. http(s)); PNG, JPEG and BMP.
 * Sectioning elements: `section`, `article`, `header`, `footer`, `main`, `nav`, `aside`, `figure`, `figcaption`, `address`
 * Head and document info: `<style>`, `<link rel=stylesheet>`, `@import`, `<title>`, `<meta>`
 * Form controls: `input/select/textarea/button` are drawn as static content, not interactive fields.

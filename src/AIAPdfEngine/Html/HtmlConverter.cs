@@ -43,7 +43,7 @@ public class ConverterProperties
     internal string MediaType => Medium ?? (PdfHtml ? "screen" : "print");
     internal string? BaseUri;
     internal FontProvider? Fonts;
-    internal bool AllowRemote = true;
+    internal IResourceRetriever? Retriever;
     internal PageSize? PageSize;
     internal float? Margin;
     internal string? ExtraCss;
@@ -58,8 +58,13 @@ public class ConverterProperties
         Fonts.AddFont(path, family);
         return this;
     }
-    /// <summary>Allow downloading http(s) images and stylesheets (default true).</summary>
-    public ConverterProperties SetAllowRemoteResources(bool allow) { AllowRemote = allow; return this; }
+    /// <summary>
+    /// Loads images, stylesheets and fonts referenced by the HTML. Default: <see cref="LocalResourceRetriever"/> limited to
+    /// the base URI folder – nothing outside it and nothing remote is read. Pass e.g.
+    /// <c>new LocalResourceRetriever(htmlDir, fontsDir)</c> to allow more folders, or an own implementation (with an
+    /// allow-list) to load http(s) resources. <c>data:</c> URIs are always decoded.
+    /// </summary>
+    public ConverterProperties SetResourceRetriever(IResourceRetriever retriever) { Retriever = retriever; return this; }
     /// <summary>Page size when the CSS has no @page size (default A4).</summary>
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
     /// <summary>
@@ -193,7 +198,7 @@ internal sealed class HtmlBuilder
     private readonly Dictionary<ComputedStyle, HtmlNode> _nodeOf = new(ReferenceEqualityComparer.Instance);
     private readonly CssStyleSheet _pageSheet = new();
     private string _baseDir;
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly IResourceRetriever? _retriever;
 
     public PageSize PageSize = PageSize.A4;
     // page margins in points; NaN = not given by the CSS or the caller -> Chrome's default (see ApplyPageBox)
@@ -210,6 +215,8 @@ internal sealed class HtmlBuilder
         _fonts = props.Fonts ?? new DefaultFontProvider();
         if (!_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
         _baseDir = props.BaseUri ?? Directory.GetCurrentDirectory();
+        // The default retriever is fixed to the base folder given by the caller; <base href> in the HTML cannot widen it.
+        _retriever = props.Retriever ?? (IsRemote(_baseDir) ? null : new LocalResourceRetriever(_baseDir));
         if (props.PageSize != null) PageSize = props.PageSize;
         if (props.Margin is float m) MarginTop = MarginRight = MarginBottom = MarginLeft = m;
     }
@@ -229,20 +236,26 @@ internal sealed class HtmlBuilder
                 var payload = url[(comma + 1)..];
                 return meta.Contains(";base64", StringComparison.OrdinalIgnoreCase) ? Convert.FromBase64String(payload) : Encoding.UTF8.GetBytes(Uri.UnescapeDataString(payload));
             }
-            var b = baseDir ?? _baseDir;
-            if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("//"))
-            {
-                if (!_props.AllowRemote) return null;
-                if (url.StartsWith("//")) url = "https:" + url;
-                return Http.GetByteArrayAsync(url).GetAwaiter().GetResult();
-            }
-            if (b.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || b.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                return _props.AllowRemote ? Http.GetByteArrayAsync(new Uri(new Uri(b.TrimEnd('/') + "/"), url)).GetAwaiter().GetResult() : null;
-            if (url.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) url = new Uri(url).LocalPath;
-            var path = Path.IsPathRooted(url) ? url : Path.Combine(b, Uri.UnescapeDataString(url.Split('?', '#')[0]));
-            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+            if (_retriever == null) return null;
+            var uri = ResolveUrl(url, baseDir ?? _baseDir);
+            return uri == null ? null : _retriever.GetByteArrayByUrl(uri);
         }
-        catch { return null; }
+        catch (Exception) { return null; }
+    }
+
+    private static bool IsRemote(string s) =>
+        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The absolute URL of a reference: relative ones are resolved against the base folder or base URL.</summary>
+    private static Uri? ResolveUrl(string url, string baseDir)
+    {
+        if (url.StartsWith("//")) url = "https:" + url;
+        // a scheme (at least 2 letters, so "C:\" stays a path): http:, https:, file:, ftp: ...
+        if (Regex.IsMatch(url, @"^[A-Za-z][A-Za-z0-9+.\-]+:")) return Uri.TryCreate(url, UriKind.Absolute, out var abs) ? abs : null;
+        if (IsRemote(baseDir)) return Uri.TryCreate(new Uri(baseDir.TrimEnd('/') + "/"), url, out var rel) ? rel : null;
+        var local = Uri.UnescapeDataString(url.Split('?', '#')[0]);
+        var path = Path.IsPathRooted(local) ? local : Path.Combine(baseDir, local);
+        return new Uri(Path.GetFullPath(path));
     }
 
     private void AddStyleSheet(string css, string baseDir, int depth = 0)

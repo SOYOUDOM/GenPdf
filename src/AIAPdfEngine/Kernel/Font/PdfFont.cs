@@ -148,8 +148,8 @@ public class PdfType0Font : PdfFont
     {
         _ttf = ttf;
         _subset = subset && !ttf.IsCff;
-        var rnd = new Random(ttf.PostScriptName.GetHashCode() ^ Environment.TickCount);
-        _prefix = new string(Enumerable.Range(0, 6).Select(_ => (char)('A' + rnd.Next(26))).ToArray()) + "+";
+        // subset tag (PDF 9.6.4): six random upper-case letters
+        _prefix = new string(NetCompat.RandomBytes(6).Select(b => (char)('A' + b % 26)).ToArray()) + "+";
         _used[0] = "";
     }
 

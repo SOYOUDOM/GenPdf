@@ -26,6 +26,8 @@ public static partial class Samples
         if (!File.Exists(htmlPath)) htmlPath = Asset("html/policy_statement_km.html");
         var props = new ConverterProperties()
             .SetBaseUri(Path.GetDirectoryName(htmlPath)!)    // resolves url("../fonts/...") and images
+            // resources are read only from these folders (default: the base folder only) – url("../fonts/...") needs assets/fonts
+            .SetResourceRetriever(new LocalResourceRetriever(Asset("html"), Asset("fonts")))
             // every font in assets/fonts (also private, gitignored ones such as Hanuman or AIA Everest)
             .SetFontProvider(new DefaultFontProvider().AddDirectory(Asset("fonts")));
         // Fonts can also be registered one by one: new DefaultFontProvider().AddFont(@"C:\Fonts\KhmerOS.ttf")
@@ -66,6 +68,7 @@ public static partial class Samples
         var props = new ConverterProperties()
             .SetRenderingMode(HtmlRenderingMode.PdfHtml)
             .SetBaseUri(Path.GetDirectoryName(htmlPath)!)
+            .SetResourceRetriever(new LocalResourceRetriever(Asset("html"), Asset("fonts")))
             // Hanuman 2.00, Khmer OS Muol Light, Battambang (+ AIA Everest when present locally)
             .SetFontProvider(new DefaultFontProvider().AddDirectory(Asset("fonts")));
         HtmlConverter.ConvertToPdf(new FileInfo(htmlPath), new FileInfo(dest), props);

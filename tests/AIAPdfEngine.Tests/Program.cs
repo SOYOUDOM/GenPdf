@@ -879,6 +879,71 @@ Test("PdfSecurityScanner: hand-written file with an indirect /OpenAction action 
     Assert(f.SequenceEqual(new[] { "OpenAction executes JavaScript" }), string.Join("|", f));
 });
 
+Test("HTML resources: default retriever reads only inside the base folder, never remote (CWE-73 / CWE-918)", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "aiapdf-res-" + Guid.NewGuid().ToString("N"));
+    var site = Path.Combine(root, "site");
+    var fonts = Path.Combine(root, "fonts");
+    Directory.CreateDirectory(Path.Combine(site, "img")); Directory.CreateDirectory(fonts);
+    File.WriteAllText(Path.Combine(site, "img", "a.txt"), "inside");
+    File.WriteAllText(Path.Combine(root, "secret.txt"), "secret");
+    File.WriteAllText(Path.Combine(fonts, "f.txt"), "font");
+    try
+    {
+        string? Get(AIAPdfEngine.Html.ConverterProperties p, string url)
+        {
+            var b = new AIAPdfEngine.Html.HtmlBuilder(p).Fetch(url);
+            return b == null ? null : System.Text.Encoding.UTF8.GetString(b);
+        }
+        var props = new AIAPdfEngine.Html.ConverterProperties().SetBaseUri(site);
+        Assert(Get(props, "img/a.txt") == "inside", "relative");
+        Assert(Get(props, "img/../img/a.txt") == "inside", "dot-dot that stays inside");
+        Assert(Get(props, "../secret.txt") == null, "../ escape");
+        Assert(Get(props, "img/../../secret.txt") == null, "nested ../ escape");
+        Assert(Get(props, "..%2Fsecret.txt") == null, "encoded ../ escape");
+        Assert(Get(props, Path.Combine(root, "secret.txt")) == null, "absolute path");
+        Assert(Get(props, new Uri(Path.Combine(root, "secret.txt")).AbsoluteUri) == null, "file: URL");
+        Assert(Get(props, "http://169.254.169.254/latest/meta-data/") == null, "http");
+        Assert(Get(props, "//example.com/x.png") == null, "protocol-relative");
+        Assert(Get(props, "data:text/plain;base64,aGk=") == "hi", "data: URI");
+        // <base href> in the HTML cannot move the allowed folder
+        var bld = new AIAPdfEngine.Html.HtmlBuilder(props);
+        bld.Prepare(AIAPdfEngine.Html.HtmlParser.Parse("<html><head><base href=\"..\"></head><body></body></html>"));
+        Assert(bld.Fetch("secret.txt") == null, "<base href> escape");
+
+        // explicit extra folders
+        var two = new AIAPdfEngine.Html.ConverterProperties().SetBaseUri(site)
+            .SetResourceRetriever(new AIAPdfEngine.Html.LocalResourceRetriever(site, fonts));
+        Assert(Get(two, "../fonts/f.txt") == "font", "allowed second folder");
+        Assert(Get(two, "../secret.txt") == null, "still not the parent");
+        // a prefix of an allowed folder name is not inside it ("site" vs "site2")
+        Directory.CreateDirectory(site + "2"); File.WriteAllText(Path.Combine(site + "2", "b.txt"), "x");
+        Assert(Get(props, "../site2/b.txt") == null, "sibling with same prefix");
+
+        // a custom retriever gets absolute URLs (the application decides what is allowed)
+        var seen = new List<Uri>();
+        var custom = new AIAPdfEngine.Html.ConverterProperties().SetBaseUri("https://cdn.example.com/templates/")
+            .SetResourceRetriever(new RecordingRetriever(seen));
+        Get(custom, "logo.png"); Get(custom, "https://other.example/x.css");
+        Assert(seen.Select(u => u.AbsoluteUri).SequenceEqual(new[] { "https://cdn.example.com/templates/logo.png", "https://other.example/x.css" }),
+            string.Join(", ", seen));
+        // a remote base URI without a retriever loads nothing
+        Assert(Get(new AIAPdfEngine.Html.ConverterProperties().SetBaseUri("https://cdn.example.com/"), "logo.png") == null, "remote base");
+    }
+    finally { Directory.Delete(root, true); }
+});
+
+Test("No System.Random / HttpClient in the library; file IDs and subset tags use the crypto RNG", () =>
+{
+    var asm = typeof(PdfDocument).Assembly;
+    Assert(!asm.GetTypes().Any(t => t.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+        .Any(f => f.FieldType == typeof(System.Net.Http.HttpClient) || f.FieldType == typeof(Random))), "HttpClient/Random field");
+    // two documents never share an ID
+    byte[] Id() { var ms = new MemoryStream(); using (var d = new PdfDocument(new PdfWriter(ms))) d.AddNewPage(); using var r = new PdfDocument(new PdfReader(ms.ToArray())); return ((PdfString)r.GetReader()!.GetTrailer().GetAsArray(PdfName.ID)!.Get(0)).GetValueBytes(); }
+    var a = Id(); var b = Id();
+    Assert(a.Length == 16 && !a.SequenceEqual(b), "ids");
+});
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {
@@ -908,3 +973,10 @@ if (args.Length > 0 && Directory.Exists(args[0]))
 
 Console.WriteLine($"\n{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
+
+sealed class RecordingRetriever : AIAPdfEngine.Html.IResourceRetriever
+{
+    private readonly List<Uri> _seen;
+    public RecordingRetriever(List<Uri> seen) => _seen = seen;
+    public byte[]? GetByteArrayByUrl(Uri url) { _seen.Add(url); return null; }
+}

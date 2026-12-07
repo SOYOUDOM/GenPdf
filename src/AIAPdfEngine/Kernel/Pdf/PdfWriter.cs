@@ -53,7 +53,7 @@ public class PdfWriter : IDisposable
 
     internal void Write(PdfDictionary catalog, PdfDictionary? info)
     {
-        var id = NetCompat.Md5(Encoding.UTF8.GetBytes(Guid.NewGuid() + DateTime.UtcNow.Ticks.ToString()));
+        var id = NetCompat.RandomBytes(16); // file identifier (PDF 14.4): only has to be unique
         StandardSecurityHandler? security = null;
         if (Properties.EncryptionType >= 0)
             security = new StandardSecurityHandler(Properties.UserPassword, Properties.OwnerPassword, Properties.Permissions, Properties.EncryptionType, id);

@@ -87,15 +87,12 @@ internal sealed class StandardSecurityHandler
             var oValue = Rc4(okey, userPad);
             for (int i = 1; i <= 19; i++) oValue = Rc4(XorKey(okey, i), oValue);
 
-            using (var md5 = MD5.Create())
-            {
-                var buf = new MemoryStream();
-                buf.Write(userPad); buf.Write(oValue); buf.Write(BitConverter.GetBytes(p)); buf.Write(documentId);
-                if (!encryptMetadata && _type == EncryptionConstants.ENCRYPTION_AES_128) buf.Write(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF });
-                var k = NetCompat.Md5(buf.ToArray());
-                for (int i = 0; i < 50; i++) k = NetCompat.Md5(k.Take(16).ToArray());
-                _key = k.Take(16).ToArray();
-            }
+            var buf = new MemoryStream();
+            buf.Write(userPad); buf.Write(oValue); buf.Write(BitConverter.GetBytes(p)); buf.Write(documentId);
+            if (!encryptMetadata && _type == EncryptionConstants.ENCRYPTION_AES_128) buf.Write(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF });
+            var k = NetCompat.Md5(buf.ToArray());
+            for (int i = 0; i < 50; i++) k = NetCompat.Md5(k.Take(16).ToArray());
+            _key = k.Take(16).ToArray();
             var uHash = NetCompat.Md5(Concat(Pad, documentId));
             var uValue = Rc4(_key, uHash);
             for (int i = 1; i <= 19; i++) uValue = Rc4(XorKey(_key, i), uValue);
