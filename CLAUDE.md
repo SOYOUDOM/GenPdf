@@ -132,6 +132,27 @@ no test framework package. Add new tests there.
   but not its position. iText runs its Khmer word breaker on visually reordered glyph text, so a few of its breaks fall
   inside words ("ក្រុមហ៊ុ|ន"); AIAPdfEngine keeps the ICU breaks there.
   Percentages of body children refer to the body's content box (`Build` passes `InnerWidth(body)`).
+  More pdfHTML 5.0.2 behaviour (each verified against real pdfHTML output, see `Layout/Renderer/ITextTableWidths.cs` for
+  the table width algorithm): default.css has no body margin, th always centred, `pre/code` 9pt/12pt; HTML_MODE font
+  metrics = OS/2 win ascent/descent unless 0 or equal to typo (`PdfFont.GetITextMetrics`, Type1 = AFM × 1.2);
+  `position:absolute` without offsets = out of flow at the parent's padding-box top (`Div.OutOfFlow`, no width
+  contribution, not moved by cell vertical-align); a cell's own width is ignored for its min/max (CellRenderer), missing
+  cells take no width (`Cell.Filler`); cell `height` is content-box (`Cell.ContentMinHeight`), `tr` height is ignored;
+  cell vertical-align: only middle/bottom apply, anything else (also the invalid "center") = top; colspan/rowspan parse
+  like Java `Integer.valueOf` ("2 " = 1); `text-align` only left/right/center/justify; `bolder/lighter` = normal face;
+  font-family lists like `FontFamilySplitterUtil` (unquoted names with spaces are dropped → default Times); glyph
+  fallback order like `FontSelector` (weight ±1, bold ±5/−3, italic, ties in registration order = file name order of
+  `AddDirectory`); line-height applies per inline text chunk; `&nbsp;` is content; whitespace collapses across inline
+  padding edges; trailing spaces don't count for max-content. HTML5 parsing: foster parenting, `<table>` inside a row
+  closes the table, a cell outside a row opens an implied `<tr>`.
+  **Checking against real pdfHTML**: render the same HTML with iText html2pdf 5.0.2 (Java, Maven: html2pdf 5.0.2 +
+  bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per
+  text line. iText code (AGPL) is only read for behaviour – never copy it. Without pdfCalligraph iText neither shapes
+  nor word-breaks Khmer, so such a reference is exact for Latin pages only.
+  Both modes: `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
+  `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
+  clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless
+  `box-sizing: border-box`. Not supported: WOFF/WOFF2 `@font-face` (needs Brotli; registered fonts are used instead).
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
   maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like AIAPdfEngine.
@@ -160,7 +181,7 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
 ## Backlog (highest value first – confirm priorities with the user)
 1. Real-world HTML templates from the user: convert, compare with Chrome, fix differences.
 2. HTML: `float` (text wrapping around images/boxes), `position: absolute` inside a page, `::before/::after` content,
-   `calc()`, `background-image`, `inline-block` boxes, flex-wrap / column flex, `<svg>` (basic shapes).
+   `calc()`, flex-wrap / column flex, `<svg>` (basic shapes), WOFF/WOFF2 web fonts. (`background-image`, `inline-block`: done.)
 3. Interactive AcroForm fields from HTML `<input>/<select>` (option) and **Khmer text inside form fields** (appearances use Helvetica today).
 4. Table rows taller than a page should split; `orphans/widows`.
 5. Kerning/ligatures for Latin (opt-in). (Khmer dictionary word breaking: done.)

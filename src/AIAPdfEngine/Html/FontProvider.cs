@@ -113,7 +113,8 @@ public class FontProvider
     public FontProvider AddDirectory(string dir)
     {
         if (!Directory.Exists(dir)) return this;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+        // sorted by path so the registration order (which decides ties between fallback fonts) does not depend on the file system
+        foreach (var f in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
         {
             var ext = Path.GetExtension(f).ToLowerInvariant();
             if (ext is not (".ttf" or ".otf" or ".ttc")) continue;
@@ -210,6 +211,31 @@ public class FontProvider
         _faces.Where(f => !f.Standard).GroupBy(f => f.Family)
             .Select(g => g.OrderBy(f => StretchDistance(f.Stretch)).ToList())
             .Select(g => Load(g.FirstOrDefault(f => f.Bold == bold && !f.Italic) ?? g.FirstOrDefault(f => !f.Italic) ?? g.First()));
+
+    /// <summary>
+    /// pdfHTML fallback order: all registered faces ranked like iText's <c>FontSelector</c> for the last font family –
+    /// weight equal +1 / 300 or more apart -1, bold wanted ±5 (an unwanted bold face -3), italic likewise – ties keep the
+    /// registration order. Faces of the listed families come first (in the order of the list).
+    /// </summary>
+    internal IEnumerable<PdfFont> RankedFallbacks(IList<string> families, int weight, bool italic)
+    {
+        bool wantBold = weight > 500;
+        int Score(Face f)
+        {
+            int w = f.Weight, s = 0;
+            bool fb = f.Bold || w > 500;
+            if (w == weight) s += 1; else if (Math.Abs(w - weight) >= 300) s -= 1;
+            s += wantBold ? (fb ? 5 : -5) : (fb ? -3 : 0);
+            s += italic ? (f.Italic ? 5 : -5) : (f.Italic ? -3 : 0);
+            return s;
+        }
+        var listed = new List<Face>();
+        foreach (var fam in families)
+            foreach (var f in Registered(fam.Trim().Trim('"', '\'').ToLowerInvariant(), out _).OrderByDescending(Score))
+                if (!listed.Contains(f)) listed.Add(f);
+        // OrderByDescending is stable: equal scores keep the registration order
+        return listed.Concat(_faces.Where(f => !listed.Contains(f)).OrderByDescending(Score)).Select(Load);
+    }
 
     internal IEnumerable<PdfFont> StandardFallbacks() =>
         _faces.Where(f => f.Standard && !f.Bold && !f.Italic).Select(Load);

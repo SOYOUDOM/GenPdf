@@ -71,6 +71,8 @@ public abstract class ElementPropertyContainer<T> : IPropertyContainer where T :
 
     // ---- box ---------------------------------------------------------------------------------------
     public T SetBackgroundColor(Color color) => SetProperty(Property.BACKGROUND, new Background(color));
+    /// <summary>An image painted behind the content (over the background colour), like CSS <c>background-image</c>.</summary>
+    public T SetBackgroundImage(BackgroundImage image) => SetProperty(Property.BACKGROUND_IMAGE, image);
     public T SetBackgroundColor(Color color, float opacity) => SetProperty(Property.BACKGROUND, new Background(color, opacity));
     public T SetBackgroundColor(Color color, float extraLeft, float extraTop, float extraRight, float extraBottom) =>
         SetProperty(Property.BACKGROUND, new Background(color, 1, extraLeft, extraTop, extraRight, extraBottom));

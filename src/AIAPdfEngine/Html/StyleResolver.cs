@@ -123,11 +123,29 @@ fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 1px solid #c0c
 legend { padding: 0 2px }
 ";
 
+    /// <summary>
+    /// pdfHTML's default style sheet where it differs from the browser one above: no body margin, smaller monospace
+    /// text, plain blue links (header cells are always centred, see <see cref="Compute"/>).
+    /// </summary>
+    internal const string PdfHtmlUserAgentCss = @"
+body { margin: 0 }
+pre, tt, code, kbd, samp { font-size: 9pt; line-height: 12pt }
+a:link, a[href] { color: blue }
+";
+
     private readonly List<(CssRule rule, int origin)> _rules = new();
 
-    public StyleResolver(IEnumerable<CssStyleSheet> authorSheets)
+    private readonly bool _pdfHtml;
+
+    /// <param name="pdfHtml">
+    /// pdfHTML's CSS parsing: negative paddings are kept, and a percentage may have white space before the sign
+    /// ("100 %": iText parses the number with Java's Float.parseFloat, which trims it); browsers drop both.
+    /// </param>
+    public StyleResolver(IEnumerable<CssStyleSheet> authorSheets, bool pdfHtml = false)
     {
+        _pdfHtml = pdfHtml;
         foreach (var r in CssParser.Parse(UserAgentCss).Rules) _rules.Add((r, 0));
+        if (pdfHtml) foreach (var r in CssParser.Parse(PdfHtmlUserAgentCss).Rules) _rules.Add((r, 0));
         foreach (var s in authorSheets) foreach (var r in s.Rules) _rules.Add((r, 2));
     }
 
@@ -155,15 +173,25 @@ legend { padding: 0 2px }
         {
             var value = d.value.Contains("var(") ? cs.SubstituteVars(d.value) : d.value;
             if (value == null) continue;
+            if (_pdfHtml && value.IndexOf('%') > 0) value = SpacedPercent.Replace(value, "$1%");
             foreach (var (p, v) in Expand(d.prop, value))
-                if (!IsInvalid(p, v)) decls.Add((d.imp, d.origin, d.spec, d.order, p, v));
+                if (!IsInvalid(p, v) || (_pdfHtml && p.StartsWith("padding-"))) decls.Add((d.imp, d.origin, d.spec, d.order, p, v));
         }
 
         foreach (var d in decls) cs.Specified[d.prop] = d.value;
         // th is centred only while its parent's text-align is the initial value (HTML rendering rules, Chrome's
-        // -internal-center); otherwise it inherits, e.g. body { text-align: justify } justifies header cells too
-        if (node.Tag == "th" && !cs.Specified.ContainsKey("text-align") && parent?.Get("text-align") is null or "start")
+        // -internal-center); otherwise it inherits, e.g. body { text-align: justify } justifies header cells too.
+        // pdfHTML centres them always (th { text-align: center } in its default style sheet)
+        if (node.Tag == "th" && !cs.Specified.ContainsKey("text-align") && (_pdfHtml || parent?.Get("text-align") is null or "start"))
             cs.Specified["text-align"] = "center";
+        // pdfHTML knows only left / right / center / justify; any other value (start, end, ...) is ignored and the
+        // element keeps its parent's alignment
+        if (_pdfHtml && cs.Specified.TryGetValue("text-align", out var ta)
+            && ta.Trim().ToLowerInvariant() is not ("left" or "right" or "center" or "justify" or "inherit"))
+        {
+            if (parent?.Get("text-align") is { } pta) cs.Specified["text-align"] = pta;
+            else cs.Specified.Remove("text-align");
+        }
 
         // font-size is computed first: everything else in em depends on it
         float parentSize = parent?.FontSize ?? 12;
@@ -192,6 +220,8 @@ legend { padding: 0 2px }
         }
         return cs;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex SpacedPercent = new(@"(\d)\s+%", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static readonly string[] FontRelativeInherited = { "line-height", "letter-spacing", "word-spacing" };
 
@@ -305,8 +335,13 @@ legend { padding: 0 2px }
                 yield break;
             case "background":
             {
+                // background-image / -repeat / -position / -size are reset by the shorthand; only what it names is set here
+                var url = System.Text.RegularExpressions.Regex.Match(value, @"url\([^)]*\)", System.Text.RegularExpressions.RegexOptions.Singleline);
+                if (url.Success) yield return ("background-image", url.Value);
                 foreach (var t in tokens)
-                    if (CssValues.ParseColor(t, out _) != null) { yield return ("background-color", t); yield break; }
+                    if (t is "no-repeat" or "repeat" or "repeat-x" or "repeat-y") yield return ("background-repeat", t);
+                foreach (var t in tokens)
+                    if (!t.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && CssValues.ParseColor(t, out _) != null) { yield return ("background-color", t); yield break; }
                 if (tokens.Any(t => t == "none" || t == "transparent")) yield return ("background-color", "transparent");
                 yield break;
             }

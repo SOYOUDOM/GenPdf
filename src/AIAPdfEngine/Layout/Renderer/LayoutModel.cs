@@ -17,6 +17,8 @@ internal sealed class LRow : LItem
     public float Height;
     public Action<DrawContext, float>? Draw;      // (ctx, yTop)
     public bool Spacer;
+    public bool OutOfFlow;                         // absolutely positioned content (pdfHTML): takes no height
+    public bool Anchored;                          // OutOfFlow row already moved to its parent's padding box
     public bool Collapsible;                       // margins: dropped at the top of a page after an unforced break
     public float Baseline = -1;                    // distance from top to the first baseline
     public List<LRow>? Header;                     // table header rows repeated after a page break
@@ -60,14 +62,25 @@ internal sealed class Deco
 {
     public float X, Width;
     public Background? Bg;
+    public BackgroundImage? BgImage;
     public Border? Top, Right, Bottom, Left;
     public float Radius;
 
-    public bool HasBackground => Bg != null;
-    public bool IsEmpty => Bg == null && Visible(Top) == null && Visible(Right) == null && Visible(Bottom) == null && Visible(Left) == null;
+    public bool HasBackground => Bg != null || BgImage != null;
+    public bool IsEmpty => Bg == null && BgImage == null && Visible(Top) == null && Visible(Right) == null && Visible(Bottom) == null && Visible(Left) == null;
     private static Border? Visible(Border? b) => b == null || b.GetWidth() <= 0 ? null : b;
 
     public void DrawBackground(PdfCanvas c, float top, float bottom)
+    {
+        DrawBackgroundColor(c, top, bottom);
+        if (BgImage != null && top - bottom > 0)
+        {
+            float wl = Visible(Left)?.GetWidth() ?? 0, wr = Visible(Right)?.GetWidth() ?? 0, wt = Visible(Top)?.GetWidth() ?? 0, wb = Visible(Bottom)?.GetWidth() ?? 0;
+            BgImage.Draw(c, X + wl, bottom + wb, Width - wl - wr, top - bottom - wt - wb, X, bottom, Width, top - bottom);
+        }
+    }
+
+    private void DrawBackgroundColor(PdfCanvas c, float top, float bottom)
     {
         if (Bg == null || top - bottom <= 0) return;
         c.SaveState();

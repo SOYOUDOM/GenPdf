@@ -89,6 +89,11 @@ public class Paragraph : BlockElement<Paragraph>
 /// <summary>Generic block container.</summary>
 public class Div : BlockElement<Div>
 {
+    /// <summary>
+    /// pdfHTML mode, CSS <c>position: absolute</c> without offsets: laid out at its static position with the container's
+    /// width, but takes no space in the flow and does not count for the container's intrinsic width (iText positioned renderers).
+    /// </summary>
+    internal bool OutOfFlow;
     public Div Add(IBlockElement element) { Children.Add(element); return this; }
     public Div Add(Image image) { Children.Add(image); return this; }
     public Div Add(AreaBreak areaBreak) { Children.Add(areaBreak); return this; }
@@ -168,6 +173,16 @@ public class List : BlockElement<List>
 }
 
 /// <summary>An image element (block when added to a document/div, inline when added to a paragraph).</summary>
+/// <summary>
+/// An inline-level block box (CSS <c>display: inline-block</c>): its block is laid out at its shrink-to-fit width and
+/// placed on the line like an inline image (the bottom of its margin box on the baseline, or vertical-align top / middle / bottom).
+/// </summary>
+internal sealed class InlineBox : AbstractElement<InlineBox>, ILeafElement
+{
+    internal readonly IBlockElement Box;
+    public InlineBox(IBlockElement box) { Box = box; }
+}
+
 public class Image : AbstractElement<Image>, ILeafElement, IBlockElement
 {
     internal readonly PdfXObject XObject;
@@ -227,6 +242,12 @@ public class Cell : BlockElement<Cell>
 {
     private readonly int _rowspan, _colspan;
     internal int Row = -1, Col = -1;
+    /// <summary>pdfHTML: the CSS width of the cell's content box (point or percent), used by iText's column algorithm.</summary>
+    internal UnitValue? CssWidth;
+    /// <summary>HTML: an empty slot that pads a short row (no cell in the source).</summary>
+    internal bool Filler;
+    /// <summary>Minimum height of the cell's content box (pdfHTML: CSS height without padding and borders).</summary>
+    internal float ContentMinHeight;
 
     public Cell() : this(1, 1) { }
     public Cell(int rowspan, int colspan) { _rowspan = Math.Max(1, rowspan); _colspan = Math.Max(1, colspan); }
@@ -256,6 +277,12 @@ public class Table : BlockElement<Table>
     /// <summary>CSS-style width hints per column (points or percent) used by the automatic layout as in browsers:
     /// hints are honoured where possible but a column never gets narrower than its widest unbreakable content.</summary>
     internal (float? pt, float? pct)[]? ColumnHints;
+    /// <summary>pdfHTML compatibility: column widths follow iText's TableWidths (cell widths from <see cref="Cell.CssWidth"/>).</summary>
+    internal bool ITextWidths;
+    /// <summary>pdfHTML: <c>&lt;col&gt;</c> widths (null = auto) for <see cref="ITextWidths"/>.</summary>
+    internal UnitValue?[]? ITextColumnWidths;
+    /// <summary>pdfHTML: table-layout: fixed (with a table width).</summary>
+    internal bool ITextFixedLayout;
     internal readonly List<Cell> Body = new(), Header = new(), Footer = new();
     private readonly Dictionary<List<Cell>, (int row, int col, List<bool[]> occ)> _cursor = new();
     internal bool SkipFirstHeader, SkipLastFooter;

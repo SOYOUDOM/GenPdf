@@ -16,6 +16,8 @@ public sealed class TrueTypeFont
     public int Descent { get; private set; }     // scaled to 1000 (negative)
     /// <summary>Line gap (hhea, or OS/2 typo when USE_TYPO_METRICS is set), scaled to 1000.</summary>
     public int LineGap { get; private set; }
+    /// <summary>OS/2 typographic and Windows ascent / descent, scaled to 1000 (descents negative; 0 when absent).</summary>
+    internal int TypoAscent, TypoDescent, WinAscent, WinDescent;
     public int CapHeight { get; private set; }
     /// <summary>x-height (OS/2 sxHeight, version 2+; 0 when the font does not say), scaled to 1000.</summary>
     public int XHeight { get; private set; }
@@ -130,6 +132,8 @@ public sealed class TrueTypeFont
         if (wc is >= 1 and <= 9) WidthClass = wc;
         FsType = U16(Data, o + 8);
         int typoAsc = S16(Data, o + 68), typoDesc = S16(Data, o + 70);
+        TypoAscent = Scale(typoAsc); TypoDescent = Scale(typoDesc);
+        if (_tables["OS/2"].length >= 78) { WinAscent = Scale(U16(Data, o + 74)); WinDescent = -Scale(U16(Data, o + 76)); }
         if ((U16(Data, o + 62) & 0x80) != 0 && typoAsc != 0) { Ascent = Scale(typoAsc); Descent = Scale(typoDesc); LineGap = Scale(S16(Data, o + 72)); } // USE_TYPO_METRICS
         else if (Ascent == 0 && Descent == 0 && _tables["OS/2"].length >= 78)
         {

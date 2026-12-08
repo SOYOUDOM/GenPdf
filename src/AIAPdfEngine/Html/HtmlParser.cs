@@ -51,6 +51,12 @@ public static class HtmlParser
         "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"
     };
 
+    /// <summary>Elements that belong inside a table outside cells (everything else is foster-parented before it).</summary>
+    private static readonly HashSet<string> TableContent = new()
+    {
+        "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th", "script", "style", "template", "form", "input", "table"
+    };
+
     public static HtmlNode Parse(string html)
     {
         var root = new HtmlNode { Tag = "#document" };
@@ -65,7 +71,7 @@ public static class HtmlParser
             if (text.Length == 0) return;
             var t = WebUtility.HtmlDecode(text.ToString());
             var cur = Current();
-            if (cur.Tag is "table" or "tbody" or "thead" or "tfoot" or "tr" && !string.IsNullOrWhiteSpace(t))
+            if (cur.Tag is "table" or "tbody" or "thead" or "tfoot" or "tr" && !HtmlBuilder.IsHtmlWhiteSpace(t))
             {
                 // HTML5 "foster parenting": stray text inside a table (outside any cell) goes before the table
                 var table = stack.LastOrDefault(e => e.Tag == "table");
@@ -130,7 +136,9 @@ public static class HtmlParser
                 FlushText();
                 if (tag == "br") { AddElement(Current(), new HtmlNode { Tag = "br" }); continue; }
                 if (tag == "p" && !InStack("p", "button")) { AddElement(Current(), new HtmlNode { Tag = "p" }); continue; }
-                CloseTag(tag);
+                // table-part end tags only close inside the current table (an extra </tr> must not close an outer row)
+                if (tag is "tr" or "thead" or "tbody" or "tfoot") { if (InStack(tag, "table", "td", "th")) CloseTag(tag); }
+                else CloseTag(tag);
                 continue;
             }
 
@@ -182,8 +190,27 @@ public static class HtmlParser
             if ((tag == "thead" || tag == "tbody" || tag == "tfoot") && (InStack("thead", "table") || InStack("tbody", "table") || InStack("tfoot", "table")))
             { CloseTag("thead"); CloseTag("tbody"); CloseTag("tfoot"); }
             if (tag == "option" && InStack("option", "select")) CloseTag("option");
+            // HTML5: a <table> start tag inside a table but outside a cell closes that table first
+            if (tag == "table" && Current().Tag is "table" or "tbody" or "thead" or "tfoot" or "tr") CloseTag("table");
 
-            AddElement(Current(), node);
+            // HTML5 "in table body": a cell outside a row opens an implied <tr> (and a row directly in <table> an implied <tbody>)
+            if (tag is "td" or "th" && Current().Tag is "table" or "tbody" or "thead" or "tfoot")
+            {
+                if (Current().Tag == "table") { var tb = new HtmlNode { Tag = "tbody" }; AddElement(Current(), tb); stack.Add(tb); }
+                var tr = new HtmlNode { Tag = "tr" };
+                AddElement(Current(), tr);
+                stack.Add(tr);
+            }
+
+            var into = Current();
+            if (into.Tag is "table" or "tbody" or "thead" or "tfoot" or "tr" && !TableContent.Contains(tag)
+                && stack.LastOrDefault(e => e.Tag == "table") is { Parent: { } host } table)
+            {
+                // HTML5 "foster parenting": an element inside a table but outside any cell goes before the table
+                node.Parent = host;
+                host.Children.Insert(host.Children.IndexOf(table), node);
+            }
+            else AddElement(into, node);
             if (RawText.Contains(tag) && !selfClose)
             {
                 int e = html.IndexOf("</" + tag, i, StringComparison.OrdinalIgnoreCase);
@@ -214,7 +241,7 @@ public static class HtmlParser
             foreach (var x in nodes) { x.Parent = parent; parent.Children.Add(x); }
         }
         var html = root.Children.FirstOrDefault(c => c.Tag == "html");
-        if (html == null || root.Children.Any(c => c != html && (!c.IsText || !string.IsNullOrWhiteSpace(c.Text))))
+        if (html == null || root.Children.Any(c => c != html && (!c.IsText || !HtmlBuilder.IsHtmlWhiteSpace(c.Text))))
         {
             var all = root.Children.ToList();
             root.Children.Clear();
@@ -230,10 +257,10 @@ public static class HtmlParser
         foreach (var c in html.Children)
         {
             if (c == body) { seenBody = true; continue; }
-            bool meta = c.Tag is "head" or "style" or "link" or "meta" or "title" or "base" or "script" || c.IsText && string.IsNullOrWhiteSpace(c.Text);
+            bool meta = c.Tag is "head" or "style" or "link" or "meta" or "title" or "base" or "script" || c.IsText && HtmlBuilder.IsHtmlWhiteSpace(c.Text);
             if (!seenBody && !content && meta) head.Add(c);
             else if (!seenBody) { content = true; before.Add(c); }
-            else if (c.IsText && string.IsNullOrWhiteSpace(c.Text)) continue;
+            else if (c.IsText && HtmlBuilder.IsHtmlWhiteSpace(c.Text)) continue;
             else after.Add(c);
         }
         if (body != null && before.Count == 0 && after.Count == 0) return;

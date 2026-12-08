@@ -53,6 +53,12 @@ public abstract class PdfFont
     /// (hhea metrics, or OS/2 typo metrics when the font sets USE_TYPO_METRICS).
     /// </summary>
     internal virtual (float Ascent, float Descent, float LineGap) GetLineMetrics() => (GetAscent() / 1000f, -GetDescent() / 1000f, 0f);
+    /// <summary>
+    /// Ascent and descent (em, descent positive) as iText's layout takes them in HTML mode
+    /// (TextRenderer.calculateAscenderDescender): the OS/2 Windows metrics, unless they are missing or equal to the
+    /// typographic ones. Standard fonts use their AFM values.
+    /// </summary>
+    internal virtual (float Ascent, float Descent) GetITextMetrics() => (GetAscent() / 1000f, -GetDescent() / 1000f);
     /// <summary>x-height in em (CSS <c>vertical-align: middle</c>); 0.5 when the font does not tell.</summary>
     internal virtual float GetXHeightRatio() => 0.5f;
     public abstract string GetFontName();
@@ -105,6 +111,8 @@ public class PdfType1Font : PdfFont
     }
     public override int GetAscent() => _m.Ascent;
     public override int GetDescent() => _m.Descent;
+    // iText scales the typographic metrics of Type 1 fonts by 1.2 in HTML mode (TextRenderer.TYPO_ASCENDER_SCALE_COEFF)
+    internal override (float Ascent, float Descent) GetITextMetrics() => (_m.Ascent * 1.2f / 1000f, -_m.Descent * 1.2f / 1000f);
     public override int GetCapHeight() => _m.CapHeight;
     internal override float GetXHeightRatio() => _m.XHeight > 0 ? _m.XHeight / 1000f : 0.5f;
     public override string GetFontName() => _m.Name;
@@ -274,6 +282,11 @@ public class PdfType0Font : PdfFont
     public override int GetAscent() => _ttf.Ascent;
     public override int GetDescent() => _ttf.Descent;
     internal override (float Ascent, float Descent, float LineGap) GetLineMetrics() => (_ttf.Ascent / 1000f, -_ttf.Descent / 1000f, _ttf.LineGap / 1000f);
+    internal override (float Ascent, float Descent) GetITextMetrics()
+    {
+        bool typo = _ttf.WinAscent == 0 || _ttf.WinDescent == 0 || (_ttf.TypoAscent == _ttf.WinAscent && _ttf.TypoDescent == _ttf.WinDescent);
+        return typo ? (_ttf.TypoAscent / 1000f, -_ttf.TypoDescent / 1000f) : (_ttf.WinAscent / 1000f, -_ttf.WinDescent / 1000f);
+    }
     public override int GetCapHeight() => _ttf.CapHeight;
     internal override float GetXHeightRatio() => _ttf.XHeight > 0 ? _ttf.XHeight / 1000f : 0.5f;
     public override string GetFontName() => _ttf.PostScriptName;

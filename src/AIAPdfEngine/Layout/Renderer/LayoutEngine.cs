@@ -70,6 +70,7 @@ internal static class LayoutEngine
             Paragraph p => LayoutParagraph(p, c, x, width),
             Table t => LayoutTable(t, c, x, width),
             List l => LayoutList(l, c, x, width),
+            Div { OutOfFlow: true } d => OutOfFlowRow(Frame(c, x, width, (ix, iw) => LayoutChildren(d.Children, c, ix, iw))),
             Div d => Frame(c, x, width, (ix, iw) => LayoutChildren(d.Children, c, ix, iw)),
             Image i => LayoutImage(i, c, x, width),
             LineSeparator ls => LayoutLineSeparator(ls, c, x, width),
@@ -78,6 +79,34 @@ internal static class LayoutEngine
             _ => new List<LItem>()
         };
     }
+
+    /// <summary>
+    /// iText places an absolutely positioned box without offsets with top = 0, i.e. at the top of its parent's padding
+    /// box, whatever precedes it: moves the parent's direct out-of-flow rows up by the content above them plus
+    /// <paramref name="paddingTop"/> (the content of the parent starts that far below the padding box top).
+    /// </summary>
+    private static List<LItem> AnchorOutOfFlow(List<LItem> items, float paddingTop)
+    {
+        if (!items.Any(it => it is LRow { OutOfFlow: true, Anchored: false })) return items;
+        var res = new List<LItem>(items.Count);
+        float above = 0;
+        foreach (var it in items)
+        {
+            if (it is LRow { OutOfFlow: true, Anchored: false } r)
+            {
+                float up = above + paddingTop;
+                res.Add(new LRow { Height = 0, OutOfFlow = true, Anchored = true, Draw = (dc, t) => r.Draw!(dc, t + up) });
+                continue;
+            }
+            if (it is LRow row) above += row.Height;
+            res.Add(it);
+        }
+        return res;
+    }
+
+    /// <summary>Content drawn from the current position that takes no height (and is never split across pages).</summary>
+    private static List<LItem> OutOfFlowRow(List<LItem> items) =>
+        new() { new LRow { Height = 0, OutOfFlow = true, Draw = (ctx, top) => new Paginator(ctx, top, -100000, null).Place(items) } };
 
     private static List<LItem> LayoutChildren(IEnumerable<IElement> children, Ctx c, float x, float w)
     {
@@ -126,26 +155,27 @@ internal static class LayoutEngine
         }
         if (c.Probe != null && boxX + boxW > x + avail + 0.01f) c.Probe.Record(boxX + boxW);
         float innerX = boxX + wl + pl, innerW = Math.Max(1, boxW - wl - pl - pr - wr);
-        var inner = content(innerX, innerW);
+        var inner = AnchorOutOfFlow(content(innerX, innerW), pt);
 
         float contentH = Height(inner);
         float frameH = wt + pt + contentH + pb + wb;
         float minH = Math.Max(c.OwnF(Property.MIN_HEIGHT), c.OwnF(Property.HEIGHT));
         float filler = minH > frameH ? minH - frameH : 0;
 
-        var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, Top = bt, Bottom = bb, Left = bl, Right = br,
+        var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = bt, Bottom = bb, Left = bl, Right = br,
             Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0 };
         var start = new LBlockStart { Deco = deco.IsEmpty ? null : deco, KeepTogether = c.Own(Property.KEEP_TOGETHER) is true,
             Destination = c.Own(Property.DESTINATION) as string, X = boxX };
         var items = new List<LItem>();
-        if (mt > 0) items.Add(LRow.Space(mt, true));
+        // negative margins (CSS) and paddings (pdfHTML accepts them) pull the following content up
+        if (mt != 0) items.Add(LRow.Space(mt, true));
         items.Add(start);
-        if (wt + pt > 0) items.Add(LRow.Space(wt + pt));
+        if (wt + pt != 0) items.Add(LRow.Space(wt + pt));
         items.AddRange(inner);
         if (filler > 0) items.Add(LRow.Space(filler));
-        if (wb + pb > 0) items.Add(LRow.Space(wb + pb));
+        if (wb + pb != 0) items.Add(LRow.Space(wb + pb));
         items.Add(new LBlockEnd { Start = start });
-        if (mb > 0) items.Add(LRow.Space(mb, true));
+        if (mb != 0) items.Add(LRow.Space(mb, true));
         ComputeTotals(items);
         return items;
     }
@@ -186,25 +216,33 @@ internal static class LayoutEngine
         public Color? StrokeColor;
         public float? StrokeWidth;
         public Image? Img;
+        /// <summary>An inline-block box (laid out again where it is drawn) and the context it was measured in.</summary>
+        public InlineBox? Box;
+        public Ctx? BoxCtx;
+        /// <summary>An atomic inline box (image or inline-block): sized by ImgW/ImgH and the Img* margins.</summary>
+        public bool IsBox => Img != null || Box != null;
         public float ImgW, ImgH;
+        public float InlineStart, InlineEnd;          // space before / after the text: an inline box's start / end margin, border and padding
         public float ImgMT, ImgMR, ImgMB, ImgML;    // margins of an inline image (negative ones too): its margin box sits on the line
         public VerticalAlignment? ImgVAlign;        // CSS vertical-align top / middle / bottom of an inline image (null = baseline)
         public bool IsTab;
+        /// <summary>The inline box's own line-height (HTML); null = the paragraph's.</summary>
+        public Leading? Lead;
         /// <summary>The font the style asked for when <see cref="Font"/> is a fallback (both count for line-height: normal).</summary>
         public PdfFont? Primary;
         public Run Clone() => (Run)MemberwiseClone();
 
         public float Measure(string s)
         {
-            if (Img != null) return ImgML + ImgW + ImgMR;
+            if (IsBox) return ImgML + ImgW + ImgMR;
             float w = Font.GetWidth(s, Size);
             int n = s.Length;
             if (CharSpacing != 0) w += CharSpacing * n;
             if (WordSpacing != 0) w += WordSpacing * s.Count(ch => ch == ' ');
             return w * HScale / 100f;
         }
-        public float Ascent => Img != null ? ImgMT + ImgH + ImgMB : Font.GetAscent(Size) + Rise;
-        public float Descent => Img != null ? 0 : Font.GetDescent(Size) + Rise;
+        public float Ascent => IsBox ? ImgMT + ImgH + ImgMB : Font.GetAscent(Size) + Rise;
+        public float Descent => IsBox ? 0 : Font.GetDescent(Size) + Rise;
     }
 
     private static readonly Dictionary<string, PdfFont> StdVariants = new();
@@ -267,6 +305,7 @@ internal static class LayoutEngine
         r.RenderMode = c.Get(Property.TEXT_RENDERING_MODE) as int?;
         r.StrokeColor = c.Get(Property.STROKE_COLOR) as Color;
         r.StrokeWidth = c.Get(Property.STROKE_WIDTH) as float?;
+        if (c.El is Text) { r.InlineStart = c.OwnF(Property.INLINE_START_SPACING); r.InlineEnd = c.OwnF(Property.INLINE_END_SPACING); r.Lead = c.Own(Property.LEADING) as Leading; }
         return r;
     }
 
@@ -325,8 +364,17 @@ internal static class LayoutEngine
             switch (child)
             {
                 case Text t:
-                    runs.AddRange(SplitByFontCoverage(MakeRun(cc, t.GetText().Replace("\r\n", "\n").Replace('\r', '\n')), cc));
+                {
+                    var pieces = SplitByFontCoverage(MakeRun(cc, t.GetText().Replace("\r\n", "\n").Replace('\r', '\n')), cc).ToList();
+                    // the inline box's start / end spacing belongs to its first / last piece only
+                    for (int k = 0; k < pieces.Count; k++)
+                    {
+                        if (k > 0) pieces[k].InlineStart = 0;
+                        if (k < pieces.Count - 1) pieces[k].InlineEnd = 0;
+                    }
+                    runs.AddRange(pieces);
                     break;
+                }
                 case Tab:
                 {
                     var r = MakeRun(cc, " ");
@@ -341,6 +389,17 @@ internal static class LayoutEngine
                     r.Img = img; r.ImgW = w; r.ImgH = h;
                     r.ImgMT = cc.OwnF(Property.MARGIN_TOP); r.ImgMR = cc.OwnF(Property.MARGIN_RIGHT);
                     r.ImgMB = cc.OwnF(Property.MARGIN_BOTTOM); r.ImgML = cc.OwnF(Property.MARGIN_LEFT);
+                    r.ImgVAlign = cc.Own(Property.VERTICAL_ALIGNMENT) as VerticalAlignment?;
+                    runs.Add(r);
+                    break;
+                }
+                case InlineBox ib:
+                {
+                    // shrink-to-fit width (CSS 2.1 10.3.9): min(max(min-content, available), max-content); margins included
+                    var r = MakeRun(cc, "￼");
+                    var (mi, ma) = Intrinsic(ib.Box, cc.Child(ib.Box));
+                    float w = Math.Min(Math.Max(mi, avail), ma);
+                    r.Box = ib; r.BoxCtx = cc; r.ImgW = w; r.ImgH = Height(LayoutBlock(ib.Box, cc, 0, w));
                     r.ImgVAlign = cc.Own(Property.VERTICAL_ALIGNMENT) as VerticalAlignment?;
                     runs.Add(r);
                     break;
@@ -360,6 +419,8 @@ internal static class LayoutEngine
         /// breaking ignores inline box boundaries, "PREMIUM&lt;sup&gt;PAYOR&lt;/sup&gt;" is one word).</summary>
         public bool Glued;
         public float YOff;     // images: bottom of the margin box relative to the baseline (vertical-align)
+        /// <summary>Empty space of an inline box's start or end (margin + border + padding): no break opportunity at it.</summary>
+        public bool Spacer;
     }
 
     internal sealed class Line
@@ -378,8 +439,18 @@ internal static class LayoutEngine
         bool open = false; // the previous run ended inside a word: no break opportunity before the next one
         foreach (var r in runs)
         {
-            if (r.Img != null || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.Measure(r.Text) }); open = false; continue; }
-            if (r.Text.Length == 0) continue;
+            if (r.IsBox || r.IsTab) { atoms.Add(new Atom { R = r, Text = r.Text, Width = r.IsTab ? 0 : r.Measure(r.Text) }); open = false; continue; }
+            if (r.InlineStart != 0)
+            {
+                // the start spacing sticks to the following text; a break opportunity before it stays (space before the box)
+                atoms.Add(new Atom { R = r, Text = "", Width = r.InlineStart, Spacer = true, Glued = open });
+                open = true;
+            }
+            if (r.Text.Length == 0)
+            {
+                if (r.InlineEnd != 0) atoms.Add(new Atom { R = r, Text = "", Width = r.InlineEnd, Spacer = true, Glued = open });
+                continue;
+            }
             var word = new System.Text.StringBuilder();
             bool glue = open;
             void Flush()
@@ -415,6 +486,11 @@ internal static class LayoutEngine
             }
             open = word.Length > 0;
             Flush();
+            if (r.InlineEnd != 0)
+            {
+                atoms.Add(new Atom { R = r, Text = "", Width = r.InlineEnd, Spacer = true, Glued = open });
+                open = true;
+            }
         }
         return atoms;
     }
@@ -503,7 +579,7 @@ internal static class LayoutEngine
             if (gw <= avail + overflowRoom + 0.001f) { AddGroup(); continue; }
             // a word longer than the whole line: its pieces in different runs may break apart, then it splits by characters
             if (last > i && a.Width <= avail + overflowRoom + 0.001f) { line.Atoms.Add(a); line.Width += a.Width; continue; }
-            if (a.R.Img != null) { line.Atoms.Add(a); line.Width += a.Width; Finish(false); continue; }
+            if (a.R.IsBox) { line.Atoms.Add(a); line.Width += a.Width; Finish(false); continue; }
             var sb = new System.Text.StringBuilder();
             foreach (var te in SplitUnits(a.Text))
             {
@@ -531,7 +607,7 @@ internal static class LayoutEngine
             {
                 asc = Math.Max(asc, r.Ascent);
                 desc = Math.Min(desc, r.Descent);
-                maxSize = Math.Max(maxSize, r.Img != null ? 0 : r.Size);
+                maxSize = Math.Max(maxSize, r.IsBox ? 0 : r.Size);
             }
             if (maxSize == 0) maxSize = defaultSize;
             if (leading.Type == Leading.NORMAL || leading.Css)
@@ -542,48 +618,51 @@ internal static class LayoutEngine
                 // primary font counts. The line box spans the highest and the lowest of these boxes.
                 float up = 0, down = 0;
                 void Add(float u, float d) { up = Math.Max(up, u); down = Math.Max(down, d); }
-                void AddFont(PdfFont f, float size, float rise)
+                void AddFont(PdfFont f, float size, float rise, Leading? own = null)
                 {
+                    var lp = own != null && own.PdfHtml == leading.PdfHtml ? own : leading;
                     var (a, d, g) = f.GetLineMetrics();
-                    if (leading.PdfHtml)
+                    if (lp.PdfHtml)
                     {
                         // iText LineHeightHelper: no pixel rounding, half-leading split evenly; standard fonts use their AFM metrics
-                        if (f is PdfType1Font t1) { a = t1.GetAscent() / 1000f; d = -t1.GetDescent() / 1000f; }
+                        (a, d) = f.GetITextMetrics();
                         float fa = a * size, fd = d * size;
-                        float flh = leading.Type switch { Leading.NORMAL => Math.Max(1.15f * size, fa + fd), Leading.FIXED => leading.Value, _ => leading.Value * size };
+                        float flh = lp.Type switch { Leading.NORMAL => Math.Max(1.15f * size, fa + fd), Leading.FIXED => lp.Value, _ => lp.Value * size };
                         float half = (flh - fa - fd) / 2;
-                        Add(fa + half + rise, fd + half - rise);
+                        // text rise (sup, sub) moves the glyphs but not the line box (LineHeightHelper ignores it)
+                        Add(fa + half, fd + half);
                         return;
                     }
                     float A = RoundPx(a * size), D = RoundPx(d * size);
                     // a factor applies to the font size as a LayoutUnit (1/64 px, truncated) and truncates again (Blink)
-                    float lh = leading.Type switch { Leading.NORMAL => A + D + RoundPx(g * size), Leading.FIXED => leading.Value, _ => LayoutUnit(leading.Value * LayoutUnit(size)) };
+                    float lh = lp.Type switch { Leading.NORMAL => A + D + RoundPx(g * size), Leading.FIXED => lp.Value, _ => LayoutUnit(lp.Value * LayoutUnit(size)) };
                     float above = A + FloorPx((lh - A - D) / 2);
                     Add(above + rise, lh - above - rise);
                 }
-                if (defaultRun != null && defaultRun.Img == null) AddFont(defaultRun.Font, defaultRun.Size, 0);
-                float xMid = defaultRun != null && defaultRun.Img == null ? defaultRun.Font.GetXHeightRatio() * defaultRun.Size / 2 : 0;
+                if (defaultRun != null && !defaultRun.IsBox) AddFont(defaultRun.Font, defaultRun.Size, 0);
+                float xMid = defaultRun != null && !defaultRun.IsBox ? defaultRun.Font.GetXHeightRatio() * defaultRun.Size / 2 : 0;
                 foreach (var r in used)
                 {
-                    if (r.Img != null)
+                    if (r.IsBox)
                     {
                         float ih = r.Ascent;
                         if (r.ImgVAlign == VerticalAlignment.MIDDLE) Add(ih / 2 + xMid, ih / 2 - xMid);
                         else if (r.ImgVAlign == null) Add(ih + r.Rise, -r.Rise);
                         continue;
                     }
-                    if (leading.Type != Leading.NORMAL && !leading.PdfHtml) { AddFont(r.Primary ?? r.Font, r.Size, r.Rise); continue; }
-                    AddFont(r.Font, r.Size, r.Rise);
-                    if (r.Primary != null) AddFont(r.Primary, r.Size, r.Rise);
+                    var rl = r.Lead ?? leading;
+                    if (rl.Type != Leading.NORMAL && !leading.PdfHtml) { AddFont(r.Primary ?? r.Font, r.Size, r.Rise, r.Lead); continue; }
+                    AddFont(r.Font, r.Size, r.Rise, r.Lead);
+                    if (r.Primary != null) AddFont(r.Primary, r.Size, r.Rise, r.Lead);
                 }
                 // boxes aligned to the line box (vertical-align top / bottom) only grow it when taller than the rest
                 foreach (var r in used)
-                    if (r.Img != null && r.ImgVAlign is VerticalAlignment.TOP or VerticalAlignment.BOTTOM && r.Ascent > up + down)
+                    if (r.IsBox && r.ImgVAlign is VerticalAlignment.TOP or VerticalAlignment.BOTTOM && r.Ascent > up + down)
                     {
                         if (r.ImgVAlign == VerticalAlignment.TOP) down = r.Ascent - up; else up = r.Ascent - down;
                     }
                 foreach (var a in l.Atoms)
-                    if (a.R.Img is not null)
+                    if (a.R.IsBox)
                         a.YOff = a.R.ImgVAlign switch
                         {
                             VerticalAlignment.TOP => up - a.R.Ascent,
@@ -594,7 +673,7 @@ internal static class LayoutEngine
                 l.Ascent = asc; l.Descent = desc; l.Height = up + down; l.Baseline = up;
                 continue;
             }
-            bool hasImage = l.Atoms.Any(x => x.R.Img != null);
+            bool hasImage = l.Atoms.Any(x => x.R.IsBox);
             float h = leading.Type == Leading.FIXED ? leading.Value : leading.Value * maxSize;
             if (hasImage) h = Math.Max(h, asc - desc + maxSize * (leading.Value - 1));
             l.Ascent = asc; l.Descent = desc; l.Height = h;
@@ -667,7 +746,8 @@ internal static class LayoutEngine
         foreach (var a in line.Atoms)
         {
             float w = a.Width + (a.Space ? extraPerSpace : 0);
-            bool breakSeg = cur == null || cur.R != a.R || a.R.Img != null || a.R.IsTab || ((extraPerSpace != 0 || a.R.WordSpacing != 0) && (a.Space || cur.Text.EndsWith(' ')));
+            if (a.Spacer) { cx += w; cur = null; continue; }
+            bool breakSeg = cur == null || cur.R != a.R || a.R.IsBox || a.R.IsTab || ((extraPerSpace != 0 || a.R.WordSpacing != 0) && (a.Space || cur.Text.EndsWith(' ')));
             if (a.Space && (extraPerSpace != 0 || a.R.IsTab))
             {
                 // spaces are only advanced, but keep underline / background continuous
@@ -683,7 +763,7 @@ internal static class LayoutEngine
         foreach (var s in segs)
         {
             var r = s.R;
-            float asc = r.Img != null ? r.Ascent : r.Font.GetAscent(r.Size), desc = r.Img != null ? 0 : r.Font.GetDescent(r.Size);
+            float asc = r.IsBox ? r.Ascent : r.Font.GetAscent(r.Size), desc = r.IsBox ? 0 : r.Font.GetDescent(r.Size);
             if (r.Bg != null)
             {
                 c.SaveState();
@@ -696,6 +776,11 @@ internal static class LayoutEngine
                 // images are boxes: their top edge is snapped on its own, not moved with the text baseline
                 float imgTop = ctx.SnapY(rawBaseline + s.YOff + r.ImgMB + r.ImgH);
                 c.AddXObjectFittedIntoRectangle(r.Img.XObject, new Rectangle(s.X + r.ImgML, imgTop - r.ImgH, r.ImgW, r.ImgH));
+            }
+            else if (r.Box != null)
+            {
+                float boxTop = ctx.SnapY(rawBaseline + s.YOff + r.ImgMB + r.ImgH);
+                new Paginator(ctx, boxTop, -100000, null).Place(LayoutBlock(r.Box.Box, r.BoxCtx!, s.X + r.ImgML, r.ImgW));
             }
             else if (s.Text.Length > 0)
             {
@@ -744,15 +829,19 @@ internal static class LayoutEngine
     {
         var runs = BuildRuns(p, c, 100000);
         var atoms = Tokenize(runs);
-        float best = 0, cur = 0;
+        // white space at the end of a line is removed (CSS Text 4.1.3), so it does not count for the max-content width
+        float best = 0, cur = 0, trail = 0;
         foreach (var a in atoms)
         {
-            if (a.Newline) { best = Math.Max(best, cur); cur = 0; continue; }
+            if (a.Newline) { best = Math.Max(best, cur - trail); cur = trail = 0; continue; }
             // an image sized in percent counts with its auto size here and not at all for the min-content width
-            if (a.R.Img is { } im && Compressible(im)) { cur += a.Width - a.R.ImgW + im.GetImageScaledWidth(); a.Width = 0; continue; }
-            cur += a.R.IsTab ? p.TabWidth : a.Width;
+            if (a.R.Img is { } im && Compressible(im)) { cur += a.Width - a.R.ImgW + im.GetImageScaledWidth(); a.Width = 0; trail = 0; continue; }
+            float w = a.R.IsTab ? p.TabWidth : a.Width;
+            cur += w;
+            if (a.Space && !a.R.IsTab) trail += w;
+            else if (!a.Spacer) trail = 0;
         }
-        return (WidestWord(atoms), Math.Max(best, cur));
+        return (WidestWord(atoms), Math.Max(best, cur - trail));
     }
 
     /// <summary>
@@ -761,6 +850,7 @@ internal static class LayoutEngine
     /// </summary>
     internal static (float min, float max) Intrinsic(IElement el, Ctx c)
     {
+        if (el is Div { OutOfFlow: true }) return (0, 0);
         float BorderW(Property p) => (c.Own(p) as Border)?.GetWidth() ?? 0;
         float margins = c.OwnF(Property.MARGIN_LEFT) + c.OwnF(Property.MARGIN_RIGHT);
         float frame = c.OwnF(Property.PADDING_LEFT) + c.OwnF(Property.PADDING_RIGHT) + BorderW(Property.BORDER_LEFT) + BorderW(Property.BORDER_RIGHT);
@@ -1096,7 +1186,7 @@ internal static class LayoutEngine
     }
 
     /// <summary>Min-content and max-content width of a table's border box (automatic layout), or its fixed width.</summary>
-    private static (float min, float max) TableIntrinsic(Table t, Ctx c)
+    internal static (float min, float max) TableIntrinsic(Table t, Ctx c)
     {
         var g = Geometry(t, c);
         float extra = g.Reserved + FrameExtra(c);
@@ -1186,6 +1276,7 @@ internal static class LayoutEngine
             if ((tableW.HasValue || t.UseAllWidth) && s > 0) w = w.Select(v => v * total / s).ToArray();
             return w;
         }
+        if (t.ITextWidths) return ITextTableWidths.Resolve(t, c, tableW ?? (t.UseAllWidth ? avail : null), avail, separate, insets, out minSum);
         // automatic layout from content
         var (min, max) = ColumnMinMax(t, c, separate, insets);
         minSum = min.Sum();
@@ -1362,7 +1453,7 @@ internal static class LayoutEngine
             foreach (var ch in cell.Children) L.Content.AddRange(LayoutBlock(ch, cc, innerX, innerW));
             ComputeTotals(L.Content);
             L.ContentHeight = Height(L.Content);
-            L.Height = Math.Max(L.ContentHeight + L.PT + L.PB + L.BT + L.BB, Math.Max(cc.OwnF(Property.MIN_HEIGHT), cc.OwnF(Property.HEIGHT)));
+            L.Height = Math.Max(Math.Max(L.ContentHeight, cell.ContentMinHeight) + L.PT + L.PB + L.BT + L.BB, Math.Max(cc.OwnF(Property.MIN_HEIGHT), cc.OwnF(Property.HEIGHT)));
             layouts.Add(L);
         }
         var heights = new float[rowCount];
@@ -1419,7 +1510,7 @@ internal static class LayoutEngine
     {
         var c = L.Ctx;
         var bg = c.Own(Property.BACKGROUND) as Background;
-        var deco = new Deco { X = x, Width = w, Bg = bg, Top = c.Own(Property.BORDER_TOP) as Border, Bottom = c.Own(Property.BORDER_BOTTOM) as Border,
+        var deco = new Deco { X = x, Width = w, Bg = bg, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = c.Own(Property.BORDER_TOP) as Border, Bottom = c.Own(Property.BORDER_BOTTOM) as Border,
             Left = c.Own(Property.BORDER_LEFT) as Border, Right = c.Own(Property.BORDER_RIGHT) as Border,
             Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0 };
         deco.DrawBackground(ctx.Canvas, top, bottom);
@@ -1428,8 +1519,10 @@ internal static class LayoutEngine
         var va = c.Own(Property.VERTICAL_ALIGNMENT) is VerticalAlignment v ? v : VerticalAlignment.TOP;
         if (va == VerticalAlignment.MIDDLE) offset = (innerH - L.ContentHeight) / 2;
         else if (va == VerticalAlignment.BOTTOM) offset = innerH - L.ContentHeight;
-        var pg = new Paginator(ctx, top - L.BT - L.PT - Math.Max(0, offset), bottom, null);
-        pg.Place(L.Content);
+        float shift = Math.Max(0, offset);
+        var pg = new Paginator(ctx, top - L.BT - L.PT - shift, bottom, null);
+        // iText aligns only the cell's in-flow children: an absolutely positioned child stays at the top of the cell
+        pg.Place(AnchorOutOfFlow(L.Content, L.PT + shift));
         if (L.Separate) deco.DrawBorders(ctx.Canvas, top, bottom, true, true);
         else deco.DrawCollapsedBorders(ctx.Canvas, top, bottom);
     }

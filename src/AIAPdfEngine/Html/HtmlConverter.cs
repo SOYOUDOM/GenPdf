@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using AIAPdfEngine.IO.Image;
 using AIAPdfEngine.Kernel.Colors;
@@ -206,6 +207,9 @@ internal sealed class HtmlBuilder
     public string? Title;
     public readonly List<(string, string)> Meta = new();
     private readonly Dictionary<string, List<CssDeclaration>> _marginBoxes = new();
+    private readonly float[] _pagePadding = new float[4];
+    private string? _pageBackgroundImage;
+    private Color? _pageBackgroundColor;
     private readonly Dictionary<string, List<CssDeclaration>> _firstMarginBoxes = new();
     private bool _firstHasBoxes;
 
@@ -318,7 +322,7 @@ internal sealed class HtmlBuilder
             else if (n.Tag == "base" && n.Attr("href") is { } bh && !bh.StartsWith("http")) _baseDir = Path.IsPathRooted(bh) ? bh : Path.Combine(_baseDir, bh);
         }
         if (_props.ExtraCss != null) AddStyleSheet(_props.ExtraCss, _baseDir);
-        _resolver = new StyleResolver(_sheets);
+        _resolver = new StyleResolver(_sheets, _props.PdfHtml);
         ApplyPageRules();
         ApplyPageBox();
         if (_props.PdfHtml) UnwrapUnknownElements(root);
@@ -373,6 +377,8 @@ internal sealed class HtmlBuilder
             if (float.IsNaN(MarginRight)) MarginRight = itext;
             if (float.IsNaN(MarginTop)) MarginTop = itext;
             if (float.IsNaN(MarginBottom)) MarginBottom = itext;
+            // pdfHTML lays the content out inside the @page padding box (PageContextProcessor.computeLayoutMargins)
+            MarginTop += _pagePadding[0]; MarginRight += _pagePadding[1]; MarginBottom += _pagePadding[2]; MarginLeft += _pagePadding[3];
             return;
         }
         const float px = 0.75f, chromeDefault = 28;
@@ -405,6 +411,9 @@ internal sealed class HtmlBuilder
                 foreach (var d in rule.Declarations)
                 {
                     if (d.Property == "size") PageSize = ParsePageSize(d.Value) ?? PageSize;
+                    else if (d.Property is "background-image" or "background") _pageBackgroundImage = PageBackgroundUrl(d.Value) ?? _pageBackgroundImage;
+                    if (d.Property is "background-color" or "background" && CssValues.ParseColor(d.Property == "background" ? d.Value.Split(' ').FirstOrDefault(t => CssValues.ParseColor(t, out _) != null) : d.Value, out var pa) is { } pc && pa > 0)
+                        _pageBackgroundColor = pc;
                     foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value))
                     {
                         var len = CssValues.Length(v, 12, 12, out var pct);
@@ -416,6 +425,10 @@ internal sealed class HtmlBuilder
                             case "margin-right": MarginRight = len.Value; break;
                             case "margin-bottom": MarginBottom = len.Value; break;
                             case "margin-left": MarginLeft = len.Value; break;
+                            case "padding-top": _pagePadding[0] = len.Value; break;
+                            case "padding-right": _pagePadding[1] = len.Value; break;
+                            case "padding-bottom": _pagePadding[2] = len.Value; break;
+                            case "padding-left": _pagePadding[3] = len.Value; break;
                         }
                     }
                 }
@@ -448,9 +461,117 @@ internal sealed class HtmlBuilder
         return size;
     }
 
+    /// <summary>CSS background-image (url) with background-size, -repeat and -position, or null.</summary>
+    private BackgroundImage? BackgroundImageOf(ComputedStyle st, float avail)
+    {
+        var v = st.Get("background-image");
+        if (v == null || PageBackgroundUrl(v) is not { Length: > 0 } url) return null;
+        var data = Fetch(url);
+        if (data == null || !ImageDataFactory.IsSupportedType(data)) return null;
+        ImageData id;
+        try { id = ImageDataFactory.Create(data); } catch { return null; }
+        var bi = new BackgroundImage(id);
+        var size = (st.Get("background-size") ?? "").Trim().ToLowerInvariant();
+        if (size == "contain") bi.SetBackgroundSize(BackgroundSizeType.CONTAIN);
+        else if (size == "cover") bi.SetBackgroundSize(BackgroundSizeType.COVER);
+        else if (size.Length > 0 && size != "auto")
+        {
+            var parts = CssValues.Tokens(size);
+            UnitValue? Dim(string t) => t == "auto" ? null : t.EndsWith("%") && float.TryParse(t.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var pc)
+                ? UnitValue.CreatePercentValue(pc) : CssValues.Length(t, st.FontSize, st.RootFontSize, out _) is float l ? UnitValue.CreatePointValue(l) : null;
+            var w = Dim(parts[0]); var h = parts.Count > 1 ? Dim(parts[1]) : null;
+            if (w != null || h != null) bi.SetBackgroundSize(w, h);
+        }
+        var rep = (st.Get("background-repeat") ?? "repeat").Trim().ToLowerInvariant();
+        bi.SetBackgroundRepeat(rep is "repeat" or "repeat-x" or "round" or "space", rep is "repeat" or "repeat-y" or "round" or "space");
+        var pos = CssValues.Tokens((st.Get("background-position") ?? "").Trim().ToLowerInvariant());
+        if (pos.Count > 0)
+        {
+            // keywords: left/center/right and top/center/bottom in any order; otherwise x then y
+            UnitValue? px = null, py = null;
+            var rest = new List<string>();
+            foreach (var t in pos)
+            {
+                if (t is "left") px = UnitValue.CreatePercentValue(0);
+                else if (t is "right") px = UnitValue.CreatePercentValue(100);
+                else if (t is "top") py = UnitValue.CreatePercentValue(0);
+                else if (t is "bottom") py = UnitValue.CreatePercentValue(100);
+                else rest.Add(t);
+            }
+            foreach (var t in rest)
+            {
+                UnitValue u = t == "center" ? UnitValue.CreatePercentValue(50)
+                    : t.EndsWith("%") && float.TryParse(t.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var pc) ? UnitValue.CreatePercentValue(pc)
+                    : UnitValue.CreatePointValue(CssValues.Length(t, st.FontSize, st.RootFontSize, out _) ?? 0);
+                if (px == null) px = u; else if (py == null) py = u;
+            }
+            bi.SetBackgroundPosition(px ?? UnitValue.CreatePercentValue(50), py ?? UnitValue.CreatePercentValue(50));
+        }
+        return bi;
+    }
+
+    private static string? PageBackgroundUrl(string v)
+    {
+        var m = Regex.Match(v, @"url\(\s*(['""]?)(.*?)\1\s*\)", RegexOptions.Singleline);
+        return m.Success ? m.Groups[2].Value.Trim() : null;
+    }
+
+    /// <summary>
+    /// pdfHTML draws the @page background (colour, then image) under the content of every page, over the whole page
+    /// box. Chrome does not print @page backgrounds, so this is done in pdfHTML mode only. The image honours
+    /// background-size cover/contain (default: natural size at 96 dpi) and is anchored at the top left.
+    /// </summary>
+    private void InstallPageBackground(PdfDocument pdf)
+    {
+        if (!_props.PdfHtml || (_pageBackgroundImage == null && _pageBackgroundColor == null)) return;
+        ImageData? img = null;
+        if (_pageBackgroundImage != null && Fetch(_pageBackgroundImage) is { } data && ImageDataFactory.IsSupportedType(data))
+            try { img = ImageDataFactory.Create(data); } catch { img = null; }
+        if (img == null && _pageBackgroundColor == null) return;
+        string size = "", repeat = "";
+        foreach (var rule in _pageSheet.PageRules.Where(r => r.Pseudo == null))
+            foreach (var d in rule.Declarations)
+            {
+                if (d.Property == "background-size") size = d.Value.Trim().ToLowerInvariant();
+                else if (d.Property == "background-repeat") repeat = d.Value.Trim().ToLowerInvariant();
+            }
+        pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
+        {
+            var page = e.GetPage();
+            var box = page.GetPageSize();
+            var canvas = new PdfCanvas(page, true);
+            canvas.SaveState();
+            if (_pageBackgroundColor != null)
+                canvas.SetFillColor(_pageBackgroundColor).Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Fill();
+            if (img != null)
+            {
+                float iw = img.GetWidth() * CssValues.PxToPt, ih = img.GetHeight() * CssValues.PxToPt;
+                if (size is "cover" or "contain")
+                {
+                    float sx = box.GetWidth() / img.GetWidth(), sy = box.GetHeight() / img.GetHeight();
+                    float k = size == "cover" ? Math.Max(sx, sy) : Math.Min(sx, sy);
+                    iw = img.GetWidth() * k; ih = img.GetHeight() * k;
+                }
+                canvas.Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Clip().EndPath();
+                bool tile = repeat is "" or "repeat";
+                for (float y = box.GetTop() - ih; ; y -= ih)
+                {
+                    for (float x = box.GetX(); ; x += iw)
+                    {
+                        canvas.AddImageWithTransformationMatrix(img, iw, 0, 0, ih, x, y);
+                        if (!tile || x + iw >= box.GetRight() - 0.01f) break;
+                    }
+                    if (!tile || y <= box.GetY() + 0.01f) break;
+                }
+            }
+            canvas.RestoreState();
+        });
+    }
+
     /// <summary>Renders @page margin boxes (@top-center { content: "Page " counter(page) " of " counter(pages) } ...).</summary>
     public void InstallPageDecorations(PdfDocument pdf)
     {
+        InstallPageBackground(pdf);
         if (_marginBoxes.Count == 0 && _firstMarginBoxes.Count == 0) return;
         pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
         {
@@ -536,7 +657,7 @@ internal sealed class HtmlBuilder
         if (n.IsText) return false;
         var d = Style(n).Display;
         if (BlockDisplays.Contains(d)) return true;
-        if (n.Tag == "img" || n.Tag == "br") return false;
+        if (n.Tag == "img" || n.Tag == "br" || d == "inline-block") return false;
         // an inline element that contains blocks is laid out as a block
         return n.Children.Any(c => !c.IsText && Style(c).Display != "none" && IsBlock(c));
     }
@@ -549,14 +670,17 @@ internal sealed class HtmlBuilder
     {
         var families = st.Get("font-family") ?? "";
         bool bold = st.IsBold, italic = st.IsItalic;
+        // pdfHTML does not compute relative weights: "bolder" / "lighter" select the normal face (FontCharacteristicsUtils)
+        if (_props.PdfHtml && (st.Get("font-weight") ?? "").Trim().ToLowerInvariant() is "bolder" or "lighter") bold = false;
         var key = (families, bold, italic);
         if (_fontCache.TryGetValue(key, out var c)) return c;
         PdfFont? primary = null;
         bool sb = false, si = false;
         var fallbacks = new List<PdfFont>();
-        foreach (var fam in CssParser.SplitTopLevel(families, ','))
+        var names = _props.PdfHtml ? ITextFontFamilies(families) : CssParser.SplitTopLevel(families, ',').Select(CssValues.Unquote).ToList();
+        foreach (var fam in names)
         {
-            var f = _fonts.Find(CssValues.Unquote(fam), bold, italic, out var b1, out var i1);
+            var f = _fonts.Find(fam, bold, italic, out var b1, out var i1);
             if (f == null) continue;
             if (primary == null) { primary = f; sb = b1; si = i1; }
             else if (!fallbacks.Contains(f)) fallbacks.Add(f);
@@ -564,11 +688,40 @@ internal sealed class HtmlBuilder
         primary ??= _fonts.GetDefault(bold, italic, out sb, out si);
         if (_props.PdfHtml) sb = false; // pdfHTML uses the regular face as it is when a family has no bold face
         // registered embedded fonts (e.g. a Khmer font) and the standard fonts cover remaining characters
-        foreach (var f in _fonts.EmbeddedFallbacks(bold).Concat(_fonts.StandardFallbacks()))
+        var more = _props.PdfHtml
+            ? _fonts.RankedFallbacks(names, CssWeight(st, bold), italic)
+            : _fonts.EmbeddedFallbacks(bold).Concat(_fonts.StandardFallbacks());
+        foreach (var f in more)
             if (f != primary && !fallbacks.Contains(f)) fallbacks.Add(f);
         var r = (primary, sb, si, fallbacks.ToArray());
         _fontCache[key] = r;
         return r;
+    }
+
+    private static readonly Regex ITextFamily = new(@"^ *([A-Za-z0-9_-]+) *$"), ITextQuotedFamily = new(@"^ *(('[A-Za-z0-9_ -]+')|(""[A-Za-z0-9_ -]+"")) *$"),
+        ITextQuotedSelect = new(@"[A-Za-z0-9_-]+( +[A-Za-z0-9_-]+)*");
+
+    /// <summary>
+    /// pdfHTML's font-family list (FontFamilySplitterUtil): a name without quotes must be one word, a quoted one may
+    /// contain spaces; anything else (e.g. <c>font-family: AIA Everest</c> without quotes) is dropped.
+    /// </summary>
+    internal static List<string> ITextFontFamilies(string families)
+    {
+        var result = new List<string>();
+        foreach (var name in families.Split(','))
+        {
+            if (ITextFamily.IsMatch(name)) result.Add(name.Trim());
+            else if (ITextQuotedFamily.IsMatch(name)) result.Add(ITextQuotedSelect.Match(name).Value);
+        }
+        return result;
+    }
+
+    /// <summary>The numeric CSS font weight (normal 400, bold 700, 100–900), as pdfHTML passes it to font selection.</summary>
+    private static int CssWeight(ComputedStyle st, bool bold)
+    {
+        var v = (st.Get("font-weight") ?? "").Trim().ToLowerInvariant();
+        if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 1 && n <= 1000) return n;
+        return v == "bold" ? 700 : bold && v != "normal" && v != "bolder" ? 700 : 400;
     }
 
     // ===================================================================== building
@@ -638,7 +791,7 @@ internal sealed class HtmlBuilder
         {
             if (child.IsText)
             {
-                if (inline == null && string.IsNullOrWhiteSpace(child.Text) && !(parentStyle.Get("white-space") ?? "").StartsWith("pre")) continue;
+                if (inline == null && IsHtmlWhiteSpace(child.Text) && !(parentStyle.Get("white-space") ?? "").StartsWith("pre")) continue;
                 inline ??= NewInline(parentStyle);
                 AddText(inline, child.Text, parentStyle);
                 continue;
@@ -656,6 +809,14 @@ internal sealed class HtmlBuilder
             if (st.Get("page-break-before") == "always" && result.Count > 0) result.Add(new AreaBreak());
             else if (st.Get("page-break-before") == "always" && parent.Tag == "body") result.Add(new AreaBreak());
             var block = Block(child, st, avail);
+            if (block != null && _props.PdfHtml && st.Get("position") == "absolute" && block.Count > 0
+                && new[] { "top", "left", "right", "bottom" }.All(p => st.Get(p) is null or "auto"))
+            {
+                // iText: an absolutely positioned box without offsets stays at its static position but out of the flow
+                var d = block.Count == 1 && block[0] is Div only ? only : block.Aggregate(new Div(), (acc, b) => acc.Add(b));
+                d.OutOfFlow = true;
+                block = new List<IBlockElement> { d };
+            }
             if (block != null) result.AddRange(block);
             if (st.Get("page-break-after") == "always") result.Add(new AreaBreak());
         }
@@ -712,7 +873,16 @@ internal sealed class HtmlBuilder
             {
                 // empty block: keep its box (height/borders/background) but no text line
                 float minH = st.Length("height") ?? st.Length("min-height") ?? 0;
-                if (minH <= 0 && st.Color("background-color") == null && !HasBorder(st)) { return MarginOnly(st, avail); }
+                // (vertical padding keeps the box too: its margins cannot collapse through it)
+                float padV = (st.Length("padding-top", avail) ?? 0) + (st.Length("padding-bottom", avail) ?? 0);
+                if (minH <= 0 && padV <= 0 && st.Color("background-color") == null && st.Get("background-image") == null && !HasBorder(st)) { return MarginOnly(st, avail); }
+                if (ctx.P.Children.Count == 0)
+                {
+                    // nothing inline at all: the box only (a paragraph would still produce an empty line)
+                    var box = new Div();
+                    ApplyBox(box, st, avail);
+                    return new List<IBlockElement> { box };
+                }
             }
             return new List<IBlockElement> { p };
         }
@@ -777,6 +947,17 @@ internal sealed class HtmlBuilder
     private static readonly ParagraphOrphansControl CssOrphans = new(2);
     private static readonly ParagraphWidowsControl CssWidows = new(2, int.MaxValue, false);
 
+    /// <summary>The CSS line-height of an element as a layout leading (null when it cannot be resolved).</summary>
+    private Leading? LeadingOf(ComputedStyle st)
+    {
+        var lh = st.Get("line-height") ?? "normal";
+        bool itext = _props.PdfHtml;
+        if (lh == "normal") return new Leading(Leading.NORMAL, 1.2f) { PdfHtml = itext };
+        if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) return new Leading(Leading.MULTIPLIED, mul) { Css = true, PdfHtml = itext };
+        if (st.Length("line-height") is float fixedLh) return new Leading(Leading.FIXED, fixedLh) { Css = true, PdfHtml = itext };
+        return null;
+    }
+
     private void ApplyTextProps<T>(T el, ComputedStyle st) where T : ElementPropertyContainer<T>
     {
         // CSS orphans/widows (default 2): a paragraph never leaves a single line at the bottom or top of a page
@@ -784,15 +965,19 @@ internal sealed class HtmlBuilder
         el.SetProperty(Property.WIDOWS_CONTROL, int.TryParse(st.Get("widows"), out var widows) && widows > 0 && widows != 2 ? new ParagraphWidowsControl(widows, int.MaxValue, false) : CssWidows);
         var align = (st.Get("text-align") ?? "left").ToLowerInvariant();
         el.SetTextAlignment(align switch { "center" => TextAlignment.CENTER, "right" or "end" => TextAlignment.RIGHT, "justify" => TextAlignment.JUSTIFIED, _ => TextAlignment.LEFT });
-        var lh = st.Get("line-height") ?? "normal";
-        bool itext = _props.PdfHtml;
-        if (lh == "normal") el.SetProperty(Property.LEADING, new Leading(Leading.NORMAL, 1.2f) { PdfHtml = itext });
-        else if (float.TryParse(lh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mul)) el.SetProperty(Property.LEADING, new Leading(Leading.MULTIPLIED, mul) { Css = true, PdfHtml = itext });
-        else if (st.Length("line-height") is float fixedLh) el.SetProperty(Property.LEADING, new Leading(Leading.FIXED, fixedLh) { Css = true, PdfHtml = itext });
+        if (LeadingOf(st) is { } leading) el.SetProperty(Property.LEADING, leading);
         var (font, _, _, fallbacks) = FontFor(st);
         el.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
         if (st.Color("color") is { } col) el.SetFontColor(col);
         if (el is Paragraph p && st.Length("text-indent", _contentWidth) is float ti && ti != 0) p.SetFirstLineIndent(ti);
+    }
+
+    /// <summary>True when the text holds only HTML white space (space, tab, LF, CR, FF): &amp;nbsp; is content.</summary>
+    internal static bool IsHtmlWhiteSpace(string? text)
+    {
+        if (text == null) return true;
+        foreach (var ch in text) if (ch is not (' ' or '\t' or '\n' or '\r' or '\f')) return false;
+        return true;
     }
 
     private void AddText(InlineCtx ctx, string text, ComputedStyle st)
@@ -820,7 +1005,7 @@ internal sealed class HtmlBuilder
             _ => t
         };
         ctx.LastSpace = t.EndsWith(' ') || t.EndsWith('\n');
-        if (!string.IsNullOrWhiteSpace(t)) ctx.HasContent = true;
+        if (!IsHtmlWhiteSpace(t)) ctx.HasContent = true;
         var run = AddRun(ctx.P, t, st, ctx.Link);
         if (ctx.PendingDestination != null) { run.SetDestination(ctx.PendingDestination); ctx.PendingDestination = null; }
     }
@@ -830,6 +1015,9 @@ internal sealed class HtmlBuilder
         var run = new Text(text);
         var (font, simBold, simItalic, fallbacks) = FontFor(st);
         run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
+        // CSS: every inline box is as tall as its own line-height (inherited, so it differs from the block's only
+        // when an inline element sets one)
+        if (LeadingOf(st) is { } runLeading) run.SetProperty(Property.LEADING, runLeading);
         if (simBold) run.SetBold();
         if (simItalic) run.SetItalic();
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
@@ -842,7 +1030,12 @@ internal sealed class HtmlBuilder
         if (deco.Contains("line-through")) run.SetLineThrough();
         if (deco.Contains("overline")) run.SetUnderline(null, 0.75f, 0, 0, 0.8f);
         var va = st.Get("vertical-align");
-        if (va == "super") run.SetTextRise(st.FontSize * 0.45f);
+        float parentSize = st.Parent?.FontSize ?? st.FontSize;
+        // pdfHTML (VerticalAlignmentApplierUtil): super +33% / sub -20% of the parent's font size, middle = x-height/2 - 0.3 em
+        if (_props.PdfHtml && va == "super") run.SetTextRise(parentSize * 0.33f);
+        else if (_props.PdfHtml && va == "sub") run.SetTextRise(-parentSize * 0.2f);
+        else if (_props.PdfHtml && va == "middle" && st.Display == "inline") run.SetTextRise(parentSize / 4 - st.FontSize * 0.3f);
+        else if (va == "super") run.SetTextRise(st.FontSize * 0.45f);
         else if (va == "sub") run.SetTextRise(-st.FontSize * 0.25f);
         else if (va != null && CssValues.Length(va, st.FontSize, st.RootFontSize, out _) is float rise && rise != 0) run.SetTextRise(rise);
         if (st.Length("letter-spacing") is float ls && ls != 0) run.SetCharacterSpacing(ls);
@@ -916,6 +1109,20 @@ internal sealed class HtmlBuilder
             case "button":
                 FormRun(ctx, $" {n.InnerText.Trim()} ", st, false);
                 return;
+        }
+        if (st.Display == "inline-block" && Block(n, st, avail) is { Count: > 0 } blocks)
+        {
+            // an atomic inline: the element is laid out as a block and sits on the line as one box
+            var box = new InlineBox(blocks.Count == 1 ? blocks[0] : blocks.Aggregate(new Div(), (acc, b) => acc.Add(b)));
+            var va = st.Get("vertical-align");
+            if (va is "top" or "text-top") box.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.TOP);
+            else if (va is "bottom" or "text-bottom") box.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.BOTTOM);
+            else if (va == "middle") box.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.MIDDLE);
+            ctx.P.Add(box); ctx.HasContent = true; ctx.LastSpace = false;
+            return;
+        }
+        switch (n.Tag)
+        {
             case "svg":
             case "canvas":
             case "video":
@@ -930,6 +1137,7 @@ internal sealed class HtmlBuilder
             if (href.StartsWith('#')) ctx.Link = href.Length > 1 ? PdfAction.CreateGoTo(href[1..]) : null;
             else if (!href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) ctx.Link = PdfAction.CreateURI(href);
         }
+        int first = ctx.P.Children.Count;
         foreach (var c in n.Children)
         {
             if (c.IsText) AddText(ctx, c.Text, st);
@@ -940,7 +1148,56 @@ internal sealed class HtmlBuilder
                 AddInline(ctx, c, cs, avail);
             }
         }
+        ApplyInlineSpacing(ctx, n, st, first);
         ctx.Link = saveLink;
+    }
+
+    /// <summary>
+    /// The horizontal margin, border and padding of an inline box (span, label, b ...) take space on the line before its
+    /// first and after its last piece of text. pdfHTML also applies negative paddings.
+    /// </summary>
+    /// <summary>
+    /// colspan / rowspan / span. Browsers use the HTML rules for non-negative integers (leading white space skipped,
+    /// digits up to the first other character: "2 " = 2); pdfHTML parses with Java's Integer.valueOf, which accepts
+    /// only an optionally signed number ("2 " is invalid, so the default 1 applies).
+    /// </summary>
+    private int? SpanAttr(string? value)
+    {
+        if (value == null) return null;
+        if (_props.PdfHtml)
+            return System.Text.RegularExpressions.Regex.IsMatch(value, @"^[+-]?[0-9]+$") && int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var j) ? j : null;
+        int i = 0;
+        while (i < value.Length && value[i] is ' ' or '\t' or '\n' or '\r' or '\f') i++;
+        int start = i;
+        while (i < value.Length && value[i] >= '0' && value[i] <= '9') i++;
+        return i > start && int.TryParse(value.Substring(start, Math.Min(i - start, 9)), NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
+    }
+
+    private void ApplyInlineSpacing(InlineCtx ctx, HtmlNode n, ComputedStyle st, int first)
+    {
+        if (n.Tag is "body" or "html" || st.Display is not ("inline" or "inline-block")) return;
+        float Side(string side)
+        {
+            float m = st.Length("margin-" + side) ?? 0;
+            float p = st.Length("padding-" + side) ?? 0;
+            var bs = st.Get("border-" + side + "-style") ?? "none";
+            float b = bs is "none" or "hidden" ? 0 : st.Length("border-" + side + "-width") ?? 2.25f;
+            return m + p + b;
+        }
+        float start = Side("left"), end = Side("right");
+        if (start == 0 && end == 0) return;
+        var kids = ctx.P.Children;
+        Text? firstText = null, lastText = null;
+        for (int i = first; i < kids.Count; i++)
+            if (kids[i] is Text t) { firstText ??= t; lastText = t; }
+        if (firstText == null)
+        {
+            // an empty inline box still takes its horizontal space
+            firstText = lastText = AddRun(ctx.P, "", st, ctx.Link);
+        }
+        firstText.SetProperty(Property.INLINE_START_SPACING, (firstText.GetOwnProperty(Property.INLINE_START_SPACING) as float? ?? 0) + start);
+        lastText!.SetProperty(Property.INLINE_END_SPACING, (lastText.GetOwnProperty(Property.INLINE_END_SPACING) as float? ?? 0) + end);
+        // white space still collapses across the box edges ("a </span> b" keeps one space, padding or not)
     }
 
     private void FormRun(InlineCtx ctx, string text, ComputedStyle st, bool field)
@@ -1107,8 +1364,8 @@ internal sealed class HtmlBuilder
                 foreach (var c in rows[r].Children.Where(c => !c.IsText && (c.Tag is "td" or "th" || Style(c).Display == "table-cell")))
                 {
                     while (col < carry.Count && carry[col] > 0) col++;
-                    int cs = NetCompat.Clamp(int.TryParse(c.Attr("colspan"), out var x) ? x : 1, 1, 1000);
-                    int rs = NetCompat.Clamp(int.TryParse(c.Attr("rowspan"), out var y) ? (y == 0 ? rows.Count - r : y) : 1, 1, 1000);
+                    int cs = NetCompat.Clamp(SpanAttr(c.Attr("colspan")) is int x ? x : 1, 1, 1000);
+                    int rs = NetCompat.Clamp(SpanAttr(c.Attr("rowspan")) is int y ? (y == 0 ? rows.Count - r : y) : 1, 1, 1000);
                     cells.Add(new CellInfo { Node = c, Row = r, Col = col, RowSpan = rs, ColSpan = cs });
                     while (carry.Count < col + cs) carry.Add(0);
                     for (int k = col; k < col + cs; k++) carry[k] = Math.Max(carry[k], rs);
@@ -1157,7 +1414,7 @@ internal sealed class HtmlBuilder
         int ci = 0;
         foreach (var cn in n.Descendants().Where(d => (d.Tag == "col" || d.Tag == "colgroup" && !d.Children.Any(c => c.Tag == "col")) && OwnerTable(d) == n))
         {
-            int span = NetCompat.Clamp(int.TryParse(cn.Attr("span"), out var sp) ? sp : 1, 1, 1000);
+            int span = NetCompat.Clamp(SpanAttr(cn.Attr("span")) is int sp ? sp : 1, 1, 1000);
             for (int k = 0; k < span && ci < numCols; k++, ci++) { Hint(ci, Style(cn), 0); fromCol[ci] = colW[ci].pt != null || colW[ci].pct != null; }
         }
         var widthRows = fixedLayout ? header.Concat(body).Take(1) : header.Concat(body).Concat(footer);
@@ -1175,7 +1432,18 @@ internal sealed class HtmlBuilder
         var fixedWidths = new float[numCols];
         for (int i = 0; i < numCols; i++) fixedWidths[i] = colW[i].pct is float fp ? fp / 100f * (tableW ?? avail) + colFrame[i] : colW[i].pt ?? 0;
         float fixedRest = (tableW ?? avail) - fixedWidths.Sum();
-        if (fixedLayout && unset < numCols && (unset == 0 || fixedRest >= unset))
+        if (_props.PdfHtml)
+        {
+            // pdfHTML: iText's own column algorithm, fed with the cell and <col> widths (TableWidths)
+            table = new Table(numCols) { ITextWidths = true, ITextFixedLayout = fixedLayout };
+            var cols = new UnitValue?[numCols];
+            for (int i = 0; i < numCols; i++)
+                if (fromCol[i]) cols[i] = colW[i].pct is float cp ? UnitValue.CreatePercentValue(cp) : colW[i].pt is float cpt ? UnitValue.CreatePointValue(cpt) : null;
+            if (cols.Any(x => x != null)) table.ITextColumnWidths = cols;
+            if (fullWidth) table.UseAllAvailableWidth();
+            else if (tableW != null) table.SetWidth(UnitValue.CreatePointValue(tableW.Value));
+        }
+        else if (fixedLayout && unset < numCols && (unset == 0 || fixedRest >= unset))
         {
             for (int i = 0; i < numCols; i++) if (colW[i].pt == null && colW[i].pct == null) fixedWidths[i] = fixedRest / unset;
             table = new Table(UnitValue.CreatePointArray(fixedWidths));
@@ -1212,7 +1480,9 @@ internal sealed class HtmlBuilder
                 for (int c = 0; c < numCols; c++)
                     if (!occupied.Contains((r, c)))
                     {
-                        var filler = new Cell().SetBorder(Border.NO_BORDER);
+                        // a missing cell has no box (CSS tables, iText): it takes no width and draws nothing
+                        var filler = new Cell().SetBorder(Border.NO_BORDER).SetPadding(0);
+                        filler.Filler = true;
                         add(filler); occupied.Add((r, c));
                         edgeCells.Add((filler, baseRow + r == 0, baseRow + r + 1 >= totalRows, c == 0, c == numCols - 1));
                     }
@@ -1260,7 +1530,8 @@ internal sealed class HtmlBuilder
         float inner = InnerWidth(st, avail);
         var blocks = Blocks(n, st, inner);
         foreach (var b in blocks) cell.Add(b);
-        if (blocks.Count > 0)
+        // pdfHTML keeps the margins of the first and last block inside a cell
+        if (blocks.Count > 0 && !_props.PdfHtml)
         {
             if (blocks[0].GetOwnProperty(Property.MARGIN_TOP) is float) blocks[0].SetProperty(Property.MARGIN_TOP, 0f);
             if (blocks[^1].GetOwnProperty(Property.MARGIN_BOTTOM) is float) blocks[^1].SetProperty(Property.MARGIN_BOTTOM, 0f);
@@ -1272,9 +1543,22 @@ internal sealed class HtmlBuilder
         cell.SetBorderLeft(BorderOf(st, "left") ?? Border.NO_BORDER);
         var bg = st.Color("background-color", out var ba) ?? (rowStyle.Specified.ContainsKey("background-color") ? rowStyle.Color("background-color", out ba) : null);
         if (bg != null && ba > 0) cell.SetBackgroundColor(bg, ba);
+        if (BackgroundImageOf(st, avail) is { } cbi) cell.SetBackgroundImage(cbi);
         var va = (st.Get("vertical-align") ?? rowStyle.Get("vertical-align") ?? "middle").ToLowerInvariant();
-        cell.SetVerticalAlignment(va switch { "top" or "text-top" => VerticalAlignment.TOP, "bottom" or "text-bottom" => VerticalAlignment.BOTTOM, _ => VerticalAlignment.MIDDLE });
-        if ((st.Length("height") ?? rowStyle.Length("height")) is float h) cell.SetMinHeight(h);
+        if (_props.PdfHtml) // VerticalAlignmentApplierUtil: only middle and bottom apply to cells, anything else (even "center") is top
+            cell.SetVerticalAlignment(va == "middle" ? VerticalAlignment.MIDDLE : va == "bottom" ? VerticalAlignment.BOTTOM : VerticalAlignment.TOP);
+        else cell.SetVerticalAlignment(va switch { "top" or "text-top" => VerticalAlignment.TOP, "bottom" or "text-bottom" => VerticalAlignment.BOTTOM, _ => VerticalAlignment.MIDDLE });
+        if (_props.PdfHtml)
+        {
+            // pdfHTML: a cell's height is its content height (padding and borders come on top); a row's height is ignored
+            if (st.Length("height") is float ch) cell.ContentMinHeight = ch;
+        }
+        else if ((st.Length("height") ?? rowStyle.Length("height")) is float h) cell.SetMinHeight(h);
+        if (_props.PdfHtml && st.Get("width") is { } cw && cw != "auto")
+        {
+            if (st.Percent("width") is float wp) cell.CssWidth = UnitValue.CreatePercentValue(wp);
+            else if (st.Length("width") is float wpt) cell.CssWidth = UnitValue.CreatePointValue(wpt);
+        }
         ApplyTextProps(cell, st);
         return cell;
     }
@@ -1282,7 +1566,7 @@ internal sealed class HtmlBuilder
     // ===================================================================== flex / grid (approximated with borderless tables)
 
     private List<HtmlNode> FlowItems(HtmlNode n) =>
-        n.Children.Where(c => c.IsText ? !string.IsNullOrWhiteSpace(c.Text) : Style(c).Display != "none").ToList();
+        n.Children.Where(c => c.IsText ? !IsHtmlWhiteSpace(c.Text) : Style(c).Display != "none").ToList();
 
     private Cell ItemCell(HtmlNode item, ComputedStyle parentSt, float avail)
     {
@@ -1437,6 +1721,7 @@ internal sealed class HtmlBuilder
             }
         }
         if (st.Color("background-color", out var alpha) is { } bg && alpha > 0) el.SetBackgroundColor(bg, alpha);
+        if (!image && BackgroundImageOf(st, avail) is { } bimg) el.SetBackgroundImage(bimg);
         if (st.Length("border-radius", avail) is float radius && radius > 0) el.SetBorderRadius(radius);
 
         bool autoLeft = st.Get("margin-left") == "auto", autoRight = st.Get("margin-right") == "auto";
@@ -1447,7 +1732,7 @@ internal sealed class HtmlBuilder
             {
                 if ((st.Get("box-sizing") ?? "content-box") != "border-box")
                     w += P("left") + P("right") + (BorderOf(st, "left")?.GetWidth() ?? 0) + (BorderOf(st, "right")?.GetWidth() ?? 0);
-                el.SetWidth(Math.Min(w, avail));
+                el.SetWidth(_props.PdfHtml ? w : Math.Min(w, avail));
             }
         }
         else if (!image && !table && st.Length("max-width", avail) is float mw && mw < avail && !isBody)
@@ -1458,7 +1743,10 @@ internal sealed class HtmlBuilder
 
         if (!image && !table)
         {
+            // CSS box-sizing: content-box (default) heights exclude padding and borders; the layout's minimum height is the border box
             float pad = P("top") + P("bottom");
+            if ((st.Get("box-sizing") ?? "").Trim().ToLowerInvariant() == "border-box") pad = 0;
+            else pad += (BorderOf(st, "top")?.GetWidth() ?? 0) + (BorderOf(st, "bottom")?.GetWidth() ?? 0);
             if (st.Length("min-height") is float mh) el.SetMinHeight(mh + pad);
             if (st.Get("height") is { } hv && hv != "auto" && st.Length("height") is float h) el.SetMinHeight(h + pad);
         }

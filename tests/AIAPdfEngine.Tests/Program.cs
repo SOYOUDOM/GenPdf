@@ -163,6 +163,12 @@ string? FindUp(string rel)
     while (d != null) { var p = Path.Combine(d.FullName, rel); if (File.Exists(p)) return p; d = d.Parent; }
     return null;
 }
+string? FindUpDir(string rel)
+{
+    var d = new DirectoryInfo(AppContext.BaseDirectory);
+    while (d != null) { var p = Path.Combine(d.FullName, rel); if (Directory.Exists(p)) return p; d = d.Parent; }
+    return null;
+}
 var khmerFont = FindUp(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts", "Battambang-Regular.ttf"));
 
 // Expected output produced by HarfBuzz 11 (uharfbuzz) for Battambang-Regular: gid:advance:xOffset:yOffset
@@ -737,8 +743,8 @@ Test("HTML pdfHTML mode: screen media, 36pt margins, no shrink, unknown tags hav
         var st = new LocationTextExtractionStrategy();
         var text = PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
         Assert(text.Contains("screen"), "@media print must not apply (pdfHTML uses screen media)");
-        // 36pt page margin + 8px body margin; <page> (unknown to pdfHTML) adds no padding
-        Assert(Math.Abs(st.GetChunks()[0].X - 42) < 0.01, $"x {st.GetChunks()[0].X}");
+        // 36pt page margin; pdfHTML's default.css gives body no margin; <page> (unknown to pdfHTML) adds no padding
+        Assert(Math.Abs(st.GetChunks()[0].X - 36) < 0.01, $"x {st.GetChunks()[0].X}");
     }
     // Chrome mode: print media hides .scr, the page is shrunk to fit the 21cm + 80px wide <page>
     var chrome = Text(Html(html));
@@ -758,8 +764,99 @@ if (khmerFont != null)
         // pdfHTML: Battambang's taller ascent + descent (half-leading split evenly) grows the line box
         float chrome = PitchPt(AIAPdfEngine.Html.HtmlRenderingMode.Chrome), itext = PitchPt(AIAPdfEngine.Html.HtmlRenderingMode.PdfHtml);
         Assert(Math.Abs(chrome - 11.25f) < 0.01, $"chrome {chrome}");
-        Assert(itext > 11.5f, $"pdfHTML {itext}");
+        Assert(Math.Abs(itext - 11.47f) < 0.02, $"pdfHTML {itext}"); // real pdfHTML 5.0.2: 11.47pt
     });
+
+// Positions below were measured on the same HTML rendered by iText pdfHTML 5.0.2 (baselines, PDF coordinates).
+(float X, float Y) TextAt(byte[] pdf, string text)
+{
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+    var c = st.GetChunks().FirstOrDefault(k => k.Text.Trim() == text) ?? st.GetChunks().First(k => k.Text.Trim().StartsWith(text));
+    return (c.X, c.Y);
+}
+void Near((float X, float Y) got, float x, float y, string what) =>
+    Assert(Math.Abs(got.X - x) < 0.05 && Math.Abs(got.Y - y) < 0.05, $"{what}: ({got.X}, {got.Y}) expected ({x}, {y})");
+AIAPdfEngine.Html.ConverterProperties PdfHtmlProps() => new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.PdfHtml)
+    .SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false));
+
+Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
+{
+    var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +
+                 "<div style='position:absolute'>HEAD LONG LONG LONG TEXT</div>BODY</td><td>X</td></tr></table></body>", PdfHtmlProps());
+    Near(TextAt(b, "HEAD"), 39, 798.07f, "absolute box");
+    Near(TextAt(b, "X"), 218.44f, 777.74f, "second column (the absolute box adds no width)");
+    Near(TextAt(b, "BODY"), 39, 760.42f, "bottom-aligned content");
+});
+
+Test("HTML pdfHTML mode: heights (cell content-box, tr ignored, div border-box = height + padding + border)", () =>
+{
+    var b = Html("<body style='font:12px Helvetica'>" +
+                 "<table style='border-collapse:collapse'><tr><td style='height:60px;padding:4px;border:2px solid black'>A</td><td>B</td></tr></table><p>C</p>" +
+                 "<table><tr style='height:60px'><td style='padding:4px'>D</td></tr></table><p>E</p>" +
+                 "<div style='height:60px;padding:4px;border:2px solid black'>F</div><p>G</p>" +
+                 "<table><tr><td style='height:60px;padding:4px;vertical-align:top'>H</td></tr></table><p>I</p></body>", PdfHtmlProps());
+    Near(TextAt(b, "C"), 36, 735.07f, "after the 60px cell");
+    Near(TextAt(b, "E"), 36, 687.37f, "after the row with height (ignored)");
+    Near(TextAt(b, "G"), 36, 605.02f, "after the 60px div");
+    Near(TextAt(b, "I"), 36, 522.67f, "after the top-aligned 60px cell");
+});
+
+Test("HTML pdfHTML mode: colspan '2 ' is invalid (1), &nbsp; cells, empty padded p, text-align end, bolder", () =>
+{
+    var b = Html("<body style='font:12px Helvetica'><table style='width:400px'><tr><td colspan='2 '>A</td><td>B</td></tr><tr><td>C</td><td>D</td><td>E</td></tr></table>" +
+                 "<p style='padding:10px 0'></p><p>after</p><table><tr><td>&nbsp;</td><td>F</td></tr></table>" +
+                 "<p style='text-align:end'>G</p><p style='font-weight:bolder'>H</p></body>", PdfHtmlProps());
+    Near(TextAt(b, "B"), 139.81f, 795.82f, "B in column 2");
+    Near(TextAt(b, "E"), 241.37f, 782.47f, "E in column 3");
+    Near(TextAt(b, "after"), 36, 736.87f, "after the empty padded paragraph");
+    Near(TextAt(b, "F"), 43.8f, 715.27f, "F after a non-breaking space cell");
+    Near(TextAt(b, "G"), 36, 693.67f, "text-align: end is not supported by pdfHTML (left)");
+    Near(TextAt(b, "H"), 36, 674.32f, "bolder");
+    using var d = new PdfDocument(new PdfReader(b));
+    var names = d.GetPage(1).GetResources().GetPdfObject().GetAsDictionary(PdfName.Font)!.EntrySet().Select(e => (e.Value as PdfDictionary)?.GetAsName(new PdfName("BaseFont"))?.GetValue() ?? "").ToList();
+    Assert(!string.Join(" ", names).Contains("Bold"), "bolder must select the normal face in pdfHTML mode");
+});
+
+Test("HTML: background-image (contain, no-repeat) and inline-block boxes on the line", () =>
+{
+    const string png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGO4LOgKRwzIHAB9MglJddVWngAAAABJRU5ErkJggg==";
+    var b = Html("<body style='font:12px Helvetica'><table style='width:100%'><tr><td><div style=\"width:120px;height:80px;background-image:url('data:image/png;base64," + png +
+                 "');background-size:contain;background-repeat:no-repeat\"></div></td><td>T</td></tr></table>" +
+                 "<p>E <span style='display:inline-block;width:50px;height:80px'></span> F</p><p>G</p></body>", PdfHtmlProps());
+    Near(TextAt(b, "T"), 521.36f, 770.99f, "cell next to the 80px box");
+    Near(TextAt(b, "F"), 82.01f, 672.5f, "text after the inline-block (50px wide)");
+    Near(TextAt(b, "G"), 36, 653.15f, "line under the 80px tall inline-block");
+    using var d = new PdfDocument(new PdfReader(b));
+    var content = System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes());
+    // the 4x2 image contained in 90 x 60pt: 90 x 45 at the top left of the box (iText: x 38.25, y 758.75)
+    Assert(content.Contains("90 0 0 45 38.25 758.75 cm"), "background image not drawn as expected");
+});
+
+Test("HTML pdfHTML mode: font-family parsing and glyph fallback order like iText's FontSelector", () =>
+{
+    var fams = AIAPdfEngine.Html.HtmlBuilder.ITextFontFamilies("AIA Everest, 'Khmer OS', \"A.B\", Arial, \"Times New Roman\"");
+    Assert(string.Join("|", fams) == "Khmer OS|Arial|Times New Roman", string.Join("|", fams));
+    var dir = FindUpDir(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts"));
+    if (dir == null) return;
+    var fp = new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false).AddDirectory(dir);
+    // bold text in a family that has no Khmer: the first bold face of the registered fonts (Battambang Bold before Hanuman Bold)
+    var bold = fp.RankedFallbacks(new List<string> { "Helvetica" }, 700, false).Select(f => f.GetFontName()).ToList();
+    var firstKhmer = bold.First(n => !n.StartsWith("Helvetica") && !n.StartsWith("Times") && !n.StartsWith("Courier") && n != "Symbol" && n != "ZapfDingbats");
+    Assert(firstKhmer.Contains("Battambang-Bold"), string.Join(", ", bold));
+    var regular = fp.RankedFallbacks(new List<string> { "Helvetica" }, 400, false).Select(f => f.GetFontName()).ToList();
+    Assert(regular.First(n => n.Contains("Battambang") || n.Contains("Hanuman") || n.Contains("Khmer")).Contains("Battambang-Regular"), string.Join(", ", regular));
+});
+
+Test("HTML parser: a cell outside a row gets an implied <tr> (HTML5 'in table body')", () =>
+{
+    var root = AIAPdfEngine.Html.HtmlParser.Parse("<table><thead><td>X</td><th>Y</th></tr></thead></table><p>after</p>");
+    var td = root.Find("td")!;
+    Assert(td.Parent?.Tag == "tr" && td.Parent.Parent?.Tag == "thead", td.Parent?.Tag ?? "null");
+    var t = Text(Html("<table><thead><td>X</td><th>Y</th></tr></thead></table><p>after</p>", PdfHtmlProps()));
+    Assert(t.Contains("X") && t.Contains("Y") && t.Contains("after"), t);
+});
 
 Test("HTML pdfHTML mode: a collapsed table's padding is taken off its width, not off its position", () =>
 {

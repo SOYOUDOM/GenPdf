@@ -23,7 +23,11 @@ namespace AIAPdfEngine.Layout.Properties
         BACKGROUND, WIDTH, HEIGHT, MIN_HEIGHT, MAX_HEIGHT, HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT,
         KEEP_TOGETHER, KEEP_WITH_NEXT, FIRST_LINE_INDENT, DESTINATION, ACTION, OPACITY, FIXED_POSITION, ROTATION_ANGLE,
         SPLIT_CHARACTERS, BASE_DIRECTION, FONT_FALLBACK,
-        BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING, ORPHANS_CONTROL, WIDOWS_CONTROL
+        BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING, ORPHANS_CONTROL, WIDOWS_CONTROL,
+        /// <summary>Space before / after a <see cref="Element.Text"/> on its line (the start / end margin + border + padding of an inline box, e.g. an HTML span).</summary>
+        INLINE_START_SPACING, INLINE_END_SPACING,
+        /// <summary>A <see cref="BackgroundImage"/> drawn over the background colour of a block or cell.</summary>
+        BACKGROUND_IMAGE
     }
 
     internal static class PropertyInfo
@@ -115,6 +119,84 @@ namespace AIAPdfEngine.Layout.Properties
         public Underline(Color? color, float thickness, float thicknessMul, float yPosition, float yPositionMul)
         {
             Color = color; Thickness = thickness; ThicknessMul = thicknessMul; YPosition = yPosition; YPositionMul = yPositionMul;
+        }
+    }
+
+    /// <summary>How a <see cref="BackgroundImage"/> is sized (CSS <c>background-size</c>).</summary>
+    public enum BackgroundSizeType { AUTO, CONTAIN, COVER, EXPLICIT }
+
+    /// <summary>
+    /// An image painted behind the content of a block or cell (CSS <c>background-image</c>). It is positioned in the padding
+    /// box (<c>background-origin: padding-box</c>) and clipped to the border box. Default: natural size at 96 dpi, repeated,
+    /// anchored at the top left.
+    /// </summary>
+    public sealed class BackgroundImage
+    {
+        internal AIAPdfEngine.IO.Image.ImageData Image { get; }
+        internal BackgroundSizeType SizeType { get; private set; } = BackgroundSizeType.AUTO;
+        internal UnitValue? Width { get; private set; }
+        internal UnitValue? Height { get; private set; }
+        internal bool RepeatX { get; private set; } = true;
+        internal bool RepeatY { get; private set; } = true;
+        internal UnitValue PositionX { get; private set; } = UnitValue.CreatePointValue(0);
+        internal UnitValue PositionY { get; private set; } = UnitValue.CreatePointValue(0);
+
+        public BackgroundImage(AIAPdfEngine.IO.Image.ImageData image) { Image = image; }
+
+        /// <summary>CSS contain / cover / auto.</summary>
+        public BackgroundImage SetBackgroundSize(BackgroundSizeType type) { SizeType = type; return this; }
+        /// <summary>An explicit size; a null side keeps the aspect ratio (CSS <c>background-size: 50% auto</c>).</summary>
+        public BackgroundImage SetBackgroundSize(UnitValue? width, UnitValue? height) { SizeType = BackgroundSizeType.EXPLICIT; Width = width; Height = height; return this; }
+        public BackgroundImage SetBackgroundRepeat(bool repeatX, bool repeatY) { RepeatX = repeatX; RepeatY = repeatY; return this; }
+        /// <summary>Offset of the image from the top left of the padding box; percentages align that point of the image with that point of the box (CSS).</summary>
+        public BackgroundImage SetBackgroundPosition(UnitValue x, UnitValue y) { PositionX = x; PositionY = y; return this; }
+
+        /// <summary>Paints the image into the positioning area (x, y = bottom left, w, h), clipped to the given clip box.</summary>
+        internal void Draw(PdfCanvas c, float x, float y, float w, float h, float clipX, float clipY, float clipW, float clipH)
+        {
+            if (w <= 0 || h <= 0 || clipW <= 0 || clipH <= 0) return;
+            float nw = Image.Width * 0.75f, nh = Image.Height * 0.75f;
+            if (nw <= 0 || nh <= 0) return;
+            float iw = nw, ih = nh;
+            switch (SizeType)
+            {
+                case BackgroundSizeType.CONTAIN:
+                case BackgroundSizeType.COVER:
+                {
+                    float k = SizeType == BackgroundSizeType.COVER ? Math.Max(w / nw, h / nh) : Math.Min(w / nw, h / nh);
+                    iw = nw * k; ih = nh * k;
+                    break;
+                }
+                case BackgroundSizeType.EXPLICIT:
+                {
+                    float? ew = Width?.Resolve(w), eh = Height?.Resolve(h);
+                    if (ew != null && eh != null) { iw = ew.Value; ih = eh.Value; }
+                    else if (ew != null) { iw = ew.Value; ih = nh * iw / nw; }
+                    else if (eh != null) { ih = eh.Value; iw = nw * ih / nh; }
+                    break;
+                }
+            }
+            if (iw <= 0.01f || ih <= 0.01f) return;
+            float ox = PositionX.IsPercentValue() ? (w - iw) * PositionX.GetValue() / 100f : PositionX.GetValue();
+            float oy = PositionY.IsPercentValue() ? (h - ih) * PositionY.GetValue() / 100f : PositionY.GetValue();
+            float left = x + ox, top = y + h - oy; // top left corner of the anchored tile
+            c.SaveState();
+            c.Rectangle(clipX, clipY, clipW, clipH).Clip().EndPath();
+            float x0 = left, y0 = top;
+            if (RepeatX) while (x0 > clipX) x0 -= iw;
+            if (RepeatY) while (y0 < clipY + clipH) y0 += ih;
+            int guard = 0;
+            for (float ty = y0; ty > clipY && guard < 100000; ty -= ih)
+            {
+                for (float tx = x0; tx < clipX + clipW && guard < 100000; tx += iw)
+                {
+                    c.AddImageWithTransformationMatrix(Image, iw, 0, 0, ih, tx, ty - ih);
+                    guard++;
+                    if (!RepeatX) break;
+                }
+                if (!RepeatY) break;
+            }
+            c.RestoreState();
         }
     }
 
