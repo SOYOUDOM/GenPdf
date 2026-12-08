@@ -9,7 +9,7 @@ set -e
 html=$(realpath "$1"); shift; name=$(basename "$html" .html); out=html-compare; mkdir -p $out
 root=$(dirname "$0")/..
 fonts=(); for f in "$@"; do fonts+=("$(realpath "$f")"); done
-dotnet run --project "$root/tools/HtmlToPdf" -c Release -- "$html" "$out/${name}_aiapdfengine.pdf" "${fonts[@]}"
+dotnet run --project "$root/tools/HtmlToPdf" -c Release -- "$html" "$out/${name}_aiapdfengine.pdf" --chrome "${fonts[@]}"
 tmp="$(dirname "$html")/.${name}.chrome-a4.$$.html"
 trap 'rm -f "$tmp"' EXIT
 python3 - "$html" "$tmp" <<'PY'

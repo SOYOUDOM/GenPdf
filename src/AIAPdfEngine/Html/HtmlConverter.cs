@@ -21,12 +21,12 @@ namespace AIAPdfEngine.Html;
 /// <summary>Which renderer <see cref="HtmlConverter"/> imitates.</summary>
 public enum HtmlRenderingMode
 {
-    /// <summary>Chrome / Edge / Brave "Print to PDF" (the default): print media, 28pt margins, shrink-to-fit, Blink line boxes.</summary>
+    /// <summary>Chrome / Edge / Brave "Print to PDF": print media, 28pt margins, shrink-to-fit, Blink line boxes.</summary>
     Chrome,
     /// <summary>
-    /// iText pdfHTML (HtmlConverter.convertToPdf with default ConverterProperties): screen media, 36pt page margins,
-    /// no shrink-to-fit, unknown tags (e.g. <c>&lt;page&gt;</c>) are transparent, iText line heights. Use it to replace
-    /// pdfHTML in an existing application and get the same pages.
+    /// iText pdfHTML (the default, like HtmlConverter.convertToPdf with default ConverterProperties): screen media, 36pt
+    /// page margins, no shrink-to-fit, unknown tags (e.g. <c>&lt;page&gt;</c>) are transparent, iText line heights and
+    /// table widths. Code that used pdfHTML gets the same pages without changes.
     /// </summary>
     PdfHtml,
 }
@@ -34,8 +34,8 @@ public enum HtmlRenderingMode
 /// <summary>Options for <see cref="HtmlConverter"/> (mirrors iText pdfHTML's ConverterProperties).</summary>
 public class ConverterProperties
 {
-    internal HtmlRenderingMode Mode = HtmlRenderingMode.Chrome;
-    /// <summary>Imitate Chrome's print-to-PDF (default) or iText pdfHTML. See <see cref="HtmlRenderingMode"/>.</summary>
+    internal HtmlRenderingMode Mode = HtmlRenderingMode.PdfHtml;
+    /// <summary>Imitate iText pdfHTML (default) or Chrome's print-to-PDF. See <see cref="HtmlRenderingMode"/>.</summary>
     public ConverterProperties SetRenderingMode(HtmlRenderingMode mode) { Mode = mode; return this; }
     internal bool PdfHtml => Mode == HtmlRenderingMode.PdfHtml;
     /// <summary>CSS media type: "print" (Chrome mode) or "screen" (pdfHTML mode) unless set (like pdfHTML's MediaDeviceDescription).</summary>
@@ -69,14 +69,15 @@ public class ConverterProperties
     /// <summary>Page size when the CSS has no @page size (default A4).</summary>
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
     /// <summary>
-    /// Page margin in points when the CSS has no @page margin. Default: like Chrome's print-to-PDF – 28pt (1cm truncated
-    /// to whole points). Like in Chrome, the page area starts at a whole CSS pixel and spans whole CSS pixels (A4: 720 x 1048 px).
+    /// Page margin in points when the CSS has no @page margin. Default: pdfHTML mode 36pt; Chrome mode 28pt (1cm truncated
+    /// to whole points; like in Chrome, the page area starts at a whole CSS pixel and spans whole CSS pixels, A4: 720 x 1048 px).
     /// </summary>
     public ConverterProperties SetDefaultMargin(float points) { Margin = points; return this; }
     internal bool ShrinkToFit = true;
     /// <summary>
-    /// Like Chrome's print-to-PDF: when content is wider than the page (e.g. a 21cm wide wrapper plus padding),
-    /// lay it out at its full width and scale every page down to fit (at most to 2/3, wider content is clipped). Default true.
+    /// Chrome mode only: when content is wider than the page (e.g. a 21cm wide wrapper plus padding), lay it out at its
+    /// full width and scale every page down to fit, like Chrome's print-to-PDF (at most to 2/3, wider content is clipped).
+    /// Default true. pdfHTML mode never shrinks.
     /// </summary>
     public ConverterProperties SetShrinkToFit(bool shrink) { ShrinkToFit = shrink; return this; }
     /// <summary>Extra CSS applied after the document's own styles.</summary>

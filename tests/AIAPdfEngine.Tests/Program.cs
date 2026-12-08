@@ -216,6 +216,8 @@ else
 byte[] Html(string html, AIAPdfEngine.Html.ConverterProperties? props = null, WriterProperties? wp = null)
 {
     var ms = new MemoryStream();
+    // most HTML tests check Chrome's layout; the library default (pdfHTML) is tested with explicit properties
+    props ??= new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome);
     AIAPdfEngine.Html.HtmlConverter.ConvertToPdf(html, new PdfWriter(ms, wp), props);
     return ms.ToArray();
 }
@@ -926,6 +928,24 @@ Test("iText compatibility: IsOpenedWithFullPermission, SetCloseStream, HtmlConve
     var fromStream = new MemoryStream();
     AIAPdfEngine.Html.HtmlConverter.ConvertToPdf(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("<p>ស្ទ្រីម stream</p>")), new PdfWriter(fromStream));
     Assert(Text(fromStream.ToArray()).Contains("stream"), Text(fromStream.ToArray()));
+});
+
+Test("HtmlConverter defaults to pdfHTML mode (code written for iText pdfHTML needs no changes)", () =>
+{
+    float FirstX(AIAPdfEngine.Html.ConverterProperties? props)
+    {
+        var ms = new MemoryStream();
+        if (props == null) AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<p style='font:12px Helvetica'>x</p>", new PdfWriter(ms));
+        else AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<p style='font:12px Helvetica'>x</p>", new PdfWriter(ms), props);
+        using var d = new PdfDocument(new PdfReader(ms.ToArray()));
+        var st = new LocationTextExtractionStrategy();
+        PdfTextExtractor.GetTextFromPage(d.GetPage(1), st);
+        return st.GetChunks()[0].X;
+    }
+    // pdfHTML: 36pt page margin, body without margin; Chrome: page area at 37px + 8px body margin
+    Assert(Math.Abs(FirstX(null) - 36) < 0.01, $"no properties: {FirstX(null)}");
+    Assert(Math.Abs(FirstX(new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false))) - 36) < 0.01, "properties without a mode");
+    Assert(Math.Abs(FirstX(new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome)) - 45 * 0.75f) < 0.01, "Chrome mode");
 });
 
 Test("Library targets .NET Standard 2.0 (runs on .NET Framework 4.6.1+ and .NET Core / .NET 5+)", () =>

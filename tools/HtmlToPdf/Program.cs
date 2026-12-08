@@ -1,5 +1,5 @@
 // CLI: HtmlToPdf <input.html> <output.pdf> [options] [fontFile|fontFolder ...]
-//   --pdfhtml        lay out like iText pdfHTML (instead of Chrome's print-to-PDF)
+//   --chrome         lay out like Chrome's print-to-PDF (default: like iText pdfHTML; --pdfhtml is accepted too)
 //   --no-shrink      do not shrink wide content to the page (Chrome mode)
 //   --margin <pt>    default page margin in points
 //   --allow-dir <d>  also read images/CSS/fonts referenced by the HTML from this folder (default: the HTML file's folder only)
@@ -7,7 +7,7 @@ using AIAPdfEngine.Html;
 
 if (args.Length < 2)
 {
-    Console.Error.WriteLine("usage: HtmlToPdf <input.html> <output.pdf> [--pdfhtml] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]");
+    Console.Error.WriteLine("usage: HtmlToPdf <input.html> <output.pdf> [--chrome|--pdfhtml] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]");
     return 1;
 }
 var htmlDir = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
@@ -19,6 +19,7 @@ for (int i = 2; i < args.Length; i++)
     switch (args[i])
     {
         case "--pdfhtml": props.SetRenderingMode(HtmlRenderingMode.PdfHtml); break;
+        case "--chrome": props.SetRenderingMode(HtmlRenderingMode.Chrome); break;
         case "--no-shrink": props.SetShrinkToFit(false); break;
         case "--allow-dir": allowed.Add(args[++i]); break;
         case "--margin": props.SetDefaultMargin(float.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture)); break;

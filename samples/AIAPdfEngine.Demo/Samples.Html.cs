@@ -7,16 +7,20 @@ namespace AIAPdfEngine.Demo;
 
 public static partial class Samples
 {
+    // HtmlConverter lays out like iText pdfHTML by default (code written for pdfHTML needs no changes). These samples
+    // were designed in a browser, so they ask for Chrome's print-to-PDF layout instead.
+    private static ConverterProperties ChromeMode() => new ConverterProperties().SetRenderingMode(HtmlRenderingMode.Chrome);
+
     /// <summary>HTML + CSS → PDF (one call).</summary>
     public static void HtmlShowcase(string dest)
     {
         var html = new FileInfo(Asset("html/showcase.html"));
-        HtmlConverter.ConvertToPdf(html, new FileInfo(dest));
+        HtmlConverter.ConvertToPdf(html, new FileInfo(dest), ChromeMode());
     }
 
     /// <summary>A modern invoice template: CSS variables, flex header, grid cards, @page footer.</summary>
     public static void HtmlInvoice(string dest) =>
-        HtmlConverter.ConvertToPdf(new FileInfo(Asset("html/invoice.html")), new FileInfo(dest));
+        HtmlConverter.ConvertToPdf(new FileInfo(Asset("html/invoice.html")), new FileInfo(dest), ChromeMode());
 
     /// <summary>Khmer HTML statement with @font-face fonts, encrypted, then merged with the showcase.</summary>
     public static void HtmlKhmerStatement(string dest)
@@ -24,7 +28,7 @@ public static partial class Samples
         // A private template (gitignored, e.g. "Oudom Soeksa.html") is used when present, else the shipped demo.
         var htmlPath = Asset("html/Oudom Soeksa.html");
         if (!File.Exists(htmlPath)) htmlPath = Asset("html/policy_statement_km.html");
-        var props = new ConverterProperties()
+        var props = ChromeMode()
             .SetBaseUri(Path.GetDirectoryName(htmlPath)!)    // resolves url("../fonts/...") and images
             // resources are read only from these folders (default: the base folder only) – url("../fonts/...") needs assets/fonts
             .SetResourceRetriever(new LocalResourceRetriever(Asset("html"), Asset("fonts")))
@@ -56,8 +60,8 @@ public static partial class Samples
     }
 
     /// <summary>
-    /// A Khmer certificate of insurance converted like iText pdfHTML (<see cref="HtmlRenderingMode.PdfHtml"/>): use this
-    /// mode to replace pdfHTML in an existing application and get the same pages. The template asks for "AIA Everest"
+    /// A Khmer certificate of insurance converted like iText pdfHTML (<see cref="HtmlRenderingMode.PdfHtml"/>, the default –
+    /// set here only to make it visible): code that used pdfHTML gets the same pages. The template asks for "AIA Everest"
     /// (a commercial font, not shipped): put AIAEverest-Regular/-Bold into assets/fonts to use it, otherwise Hanuman
     /// draws the Latin text too.
     /// </summary>

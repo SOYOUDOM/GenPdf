@@ -31,7 +31,7 @@ dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 17 sampl
 dotnet run --project samples/AIAPdfEngine.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
 dotnet run --project tests/AIAPdfEngine.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
-dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--pdfhtml] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
+dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
@@ -122,7 +122,9 @@ no test framework package. Add new tests there.
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
   Remaining known differences to Chrome: Latin kerning (Chrome kerns, AIAPdfEngine does not: ~1–2px per long word),
   `calc()`.
-- **pdfHTML mode** (`ConverterProperties.SetRenderingMode(HtmlRenderingMode.PdfHtml)`, CLI `--pdfhtml`): imitates iText
+- **pdfHTML mode** (the **default** of `ConverterProperties`, so code migrating from iText needs no changes; Chrome layout =
+  `SetRenderingMode(HtmlRenderingMode.Chrome)`, CLI `--chrome`, used by samples 13–15, `tools/html-compare.sh` and the
+  test helper `Html()`): imitates iText
   pdfHTML 5 for apps migrating from it (reference: a COI rendered by pdfHTML 5.0.2 – all 134 baselines of page 1 within
   0.4pt). Differences to Chrome mode: screen media (`SetMediaType`), 36pt margins used as given (no px rounding), no
   shrink-to-fit, no px snapping/overflow, unknown tags (e.g. `<page>`) are unwrapped after styling (no box, inherited
