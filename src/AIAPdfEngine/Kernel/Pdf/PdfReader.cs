@@ -52,6 +52,17 @@ public class PdfReader : IDisposable
 
     public PdfDictionary GetTrailer() { Load(); return _trailer; }
     public bool IsEncrypted() { Load(); return _decryptor != null; }
+    /// <summary>
+    /// iText compatibility: true when the document is not encrypted, was opened with its owner password, or
+    /// <see cref="SetUnethicalReading"/> is on. (AIAPdfEngine itself never enforces permissions.)
+    /// </summary>
+    public bool IsOpenedWithFullPermission()
+    {
+        Load();
+        if (_unethicalReading) return true;
+        if (StructureOnly) return false;
+        return _decryptor == null || _decryptor.OwnerAuthenticated;
+    }
     /// <summary>True when the data starts (within its first 1024 bytes) with a "%PDF-" header.</summary>
     internal bool HasHeader()
     {
@@ -401,6 +412,8 @@ public class PdfReader : IDisposable
         private readonly string _strMethod, _stmMethod;
         private readonly int _r;
         public bool EncryptMetadata { get; }
+        /// <summary>True when the password given was the owner password (full permissions).</summary>
+        public bool OwnerAuthenticated { get; }
         private static readonly byte[] Pad =
         {
             0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
@@ -432,7 +445,10 @@ public class PdfReader : IDisposable
                 byte[] H(byte[] salt, byte[] udata) => _r == 5 ? NetCompat.Sha256(StandardSecurityHandler.Concat(pw, salt, udata)) : StandardSecurityHandler.Hash2B(pw, salt, udata);
                 var u48 = u.Take(48).ToArray();
                 if (H(o.Skip(32).Take(8).ToArray(), u48).SequenceEqual(o.Take(32)))
+                {
                     _key = AesDecryptNoPad(H(o.Skip(40).Take(8).ToArray(), u48), enc.GetAsString("OE")!.GetValueBytes());
+                    OwnerAuthenticated = true;
+                }
                 else if (H(u.Skip(32).Take(8).ToArray(), Array.Empty<byte>()).SequenceEqual(u.Take(32)))
                     _key = AesDecryptNoPad(H(u.Skip(40).Take(8).ToArray(), Array.Empty<byte>()), enc.GetAsString("UE")!.GetValueBytes());
                 else throw new BadPasswordException("Bad user or owner password.");
@@ -473,6 +489,7 @@ public class PdfReader : IDisposable
             candidate = KeyFromUserPad(up);
             if (!CheckUser(candidate)) throw new BadPasswordException("Bad user or owner password.");
             _key = candidate;
+            OwnerAuthenticated = true;
         }
 
         private static byte[] PadPw(byte[] pw)

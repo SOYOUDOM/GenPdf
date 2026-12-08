@@ -34,7 +34,7 @@ public class WriterProperties
 public class PdfWriter : IDisposable
 {
     private readonly Stream _stream;
-    private readonly bool _ownsStream;
+    private bool _ownsStream;
     internal WriterProperties Properties { get; }
 
     public PdfWriter(string path, WriterProperties? properties = null)
@@ -48,6 +48,14 @@ public class PdfWriter : IDisposable
         _ownsStream = owns;
         Properties = properties ?? new WriterProperties();
     }
+
+    /// <summary>
+    /// iText compatibility: whether closing the document also closes the output stream. Default: a writer created from a
+    /// file path closes its file; a writer created from a stream leaves it open (only flushes it), so a MemoryStream can
+    /// still be read afterwards. <c>SetCloseStream(false)</c>, as used with iText, is therefore already the behaviour.
+    /// </summary>
+    public void SetCloseStream(bool closeStream) => _ownsStream = closeStream;
+    public bool IsCloseStream() => _ownsStream;
 
     internal bool CompressContent => Properties.Compress;
 

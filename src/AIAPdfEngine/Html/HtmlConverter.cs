@@ -110,6 +110,28 @@ public static class HtmlConverter
         ConvertToPdf(File.ReadAllText(htmlFile.FullName), fs, props);
     }
 
+    // ---- iText overloads with the HTML as a stream (read as UTF-8 unless it has another byte order mark)
+    public static void ConvertToPdf(Stream htmlStream, Stream pdfStream, ConverterProperties? props = null) =>
+        ConvertToPdf(ReadHtml(htmlStream), pdfStream, props);
+    public static void ConvertToPdf(Stream htmlStream, PdfWriter writer, ConverterProperties? props = null) =>
+        ConvertToPdf(ReadHtml(htmlStream), writer, props);
+    public static void ConvertToPdf(Stream htmlStream, PdfDocument pdf, ConverterProperties? props = null) =>
+        ConvertToPdf(ReadHtml(htmlStream), pdf, props);
+
+    /// <summary>Converts into a new document on <paramref name="writer"/> and returns the open <see cref="Document"/> (iText overload).</summary>
+    public static Document ConvertToDocument(string html, PdfWriter writer, ConverterProperties? props = null) =>
+        ConvertToDocument(html, new PdfDocument(writer), props);
+    public static Document ConvertToDocument(Stream htmlStream, PdfWriter writer, ConverterProperties? props = null) =>
+        ConvertToDocument(ReadHtml(htmlStream), new PdfDocument(writer), props);
+    public static Document ConvertToDocument(Stream htmlStream, PdfDocument pdf, ConverterProperties? props = null) =>
+        ConvertToDocument(ReadHtml(htmlStream), pdf, props);
+
+    private static string ReadHtml(Stream s)
+    {
+        using var r = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+        return r.ReadToEnd();
+    }
+
     /// <summary>Converts and returns the open <see cref="Document"/> so more content can be added before closing.</summary>
     public static Document ConvertToDocument(string html, PdfDocument pdf, ConverterProperties? props = null)
     {

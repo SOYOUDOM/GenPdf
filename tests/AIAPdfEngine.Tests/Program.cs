@@ -892,6 +892,42 @@ if (khmerFont != null)
         Assert(onlyCondensed != null && pick != null && !ReferenceEquals(pick, onlyCondensed), "condensed face chosen over the regular one");
     });
 
+Test("iText compatibility: IsOpenedWithFullPermission, SetCloseStream, HtmlConverter overloads with PdfWriter / Stream", () =>
+{
+    var plain = Make(d => d.Add(new Paragraph("x")));
+    using (var r = new PdfReader(plain)) { using var d = new PdfDocument(r); Assert(r.IsOpenedWithFullPermission(), "unencrypted"); }
+    foreach (var alg in new[] { EncryptionConstants.ENCRYPTION_AES_256, EncryptionConstants.ENCRYPTION_AES_128 })
+    {
+        var enc = Make(d => d.Add(new Paragraph("x")), new WriterProperties().SetStandardEncryption("user", "owner", EncryptionConstants.ALLOW_PRINTING, alg));
+        var asUser = new PdfReader(enc, new ReaderProperties().SetPassword(System.Text.Encoding.ASCII.GetBytes("user")));
+        using (new PdfDocument(asUser)) Assert(!asUser.IsOpenedWithFullPermission(), $"user password must not give full permission ({alg})");
+        var asOwner = new PdfReader(enc, new ReaderProperties().SetPassword(System.Text.Encoding.ASCII.GetBytes("owner")));
+        using (new PdfDocument(asOwner)) Assert(asOwner.IsOpenedWithFullPermission(), $"owner password ({alg})");
+        var unethical = new PdfReader(enc, new ReaderProperties().SetPassword(System.Text.Encoding.ASCII.GetBytes("user"))).SetUnethicalReading(true);
+        using (new PdfDocument(unethical)) Assert(unethical.IsOpenedWithFullPermission(), "unethical reading");
+    }
+
+    // a stream writer keeps the stream open by default; SetCloseStream(true) closes it
+    var keep = new MemoryStream();
+    var w1 = new PdfWriter(keep); w1.SetCloseStream(false);
+    AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<p>open</p>", w1);
+    Assert(keep.CanRead && Text(keep.ToArray()) == "open", "stream must stay open");
+    var closed = new MemoryStream();
+    var w2 = new PdfWriter(closed); w2.SetCloseStream(true);
+    AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<p>closed</p>", w2);
+    Assert(!closed.CanRead && Text(closed.ToArray()) == "closed", "stream must be closed");
+
+    var ms = new MemoryStream();
+    var doc = AIAPdfEngine.Html.HtmlConverter.ConvertToDocument("<p>first</p>", new PdfWriter(ms));
+    doc.Add(new Paragraph("second"));
+    doc.Close();
+    Assert(Text(ms.ToArray()) == "first\nsecond", Text(ms.ToArray()));
+
+    var fromStream = new MemoryStream();
+    AIAPdfEngine.Html.HtmlConverter.ConvertToPdf(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("<p>ស្ទ្រីម stream</p>")), new PdfWriter(fromStream));
+    Assert(Text(fromStream.ToArray()).Contains("stream"), Text(fromStream.ToArray()));
+});
+
 Test("Library targets .NET Standard 2.0 (runs on .NET Framework 4.6.1+ and .NET Core / .NET 5+)", () =>
 {
     var tfm = typeof(PdfDocument).Assembly.GetCustomAttributes(typeof(System.Runtime.Versioning.TargetFrameworkAttribute), false)
