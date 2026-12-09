@@ -65,6 +65,20 @@ internal static class LayoutEngine
     public static List<LItem> LayoutBlock(IElement el, Ctx parent, float x, float width)
     {
         var c = parent.Child(el);
+        if (el is Div { Abs: { } abs } ad)
+        {
+            var root = c;
+            while (root.Parent != null) root = root.Parent;
+            (float, float)? icb = root.El is Document doc
+                ? (doc.GetLeftMargin(), doc.GetPageSize().GetWidth() - doc.GetLeftMargin() - doc.GetRightMargin()) : null;
+            var row = new AbsRow
+            {
+                Pos = abs, StaticX = x, StaticW = width, OwnWidth = c.Own(Property.WIDTH) != null, Icb = abs.Initial ? icb : null,
+                Intrinsic = () => IntrinsicNoAbs(ad, c),
+                Layout = (ax, aw) => WithEffects(ad, c, ax, aw, Frame(c, ax, aw, (ix, iw) => LayoutChildren(ad.Children, c, ix, iw)))
+            };
+            return new List<LItem> { new LRow { Height = 0, OutOfFlow = true, Abs = row } };
+        }
         return WithEffects(el, c, x, width, el switch
         {
             Paragraph p => LayoutParagraph(p, c, x, width),
@@ -125,12 +139,12 @@ internal static class LayoutEngine
     /// </summary>
     private static List<LItem> AnchorOutOfFlow(List<LItem> items, float paddingTop)
     {
-        if (!items.Any(it => it is LRow { OutOfFlow: true, Anchored: false })) return items;
+        if (!items.Any(it => it is LRow { OutOfFlow: true, Anchored: false, Abs: null })) return items;
         var res = new List<LItem>(items.Count);
         float above = 0;
         foreach (var it in items)
         {
-            if (it is LRow { OutOfFlow: true, Anchored: false } r)
+            if (it is LRow { OutOfFlow: true, Anchored: false, Abs: null } r)
             {
                 float up = above + paddingTop;
                 res.Add(new LRow { Height = 0, OutOfFlow = true, Anchored = true, Draw = (dc, t) => r.Draw!(dc, t + up) });
@@ -208,6 +222,8 @@ internal static class LayoutEngine
             frameH = wt + pt + contentH + pb + wb;
         }
         float filler = minH > frameH ? minH - frameH : 0;
+        if (c.El is Div { ContainingBlock: true } or Cell && inner.Any(it => it is LRow { Abs: not null }))
+            inner = ResolveAbsolute(inner, boxX + wl, boxW - wl - wr, pt + contentH + filler + pb, pt, innerW);
 
         var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = bt, Bottom = bb, Left = bl, Right = br,
             Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
@@ -228,6 +244,37 @@ internal static class LayoutEngine
     }
 
     internal static float Height(IEnumerable<LItem> items) => items.OfType<LRow>().Sum(r => r.Height);
+
+    /// <summary>Positions the absolutely positioned boxes of a containing block (its padding box x, width and height).</summary>
+    private static List<LItem> ResolveAbsolute(List<LItem> inner, float cbX, float cbW, float cbH, float paddingTop, float contentW)
+    {
+        var res = new List<LItem>(inner.Count);
+        float above = 0;
+        foreach (var it in inner)
+        {
+            if (it is LRow { Abs: { } a })
+            {
+                // the row's own top is `above` below the content top; the box is drawn relative to the padding box top
+                float staticTop = a.Pos.PdfHtml ? 0 : paddingTop + above, up = paddingTop + above;
+                var r = a.Resolve(cbX, cbW, cbH, staticTop, contentW);
+                var draw = r.Draw!;
+                res.Add(new LRow { Height = 0, OutOfFlow = true, Anchored = true, Draw = (dc, t) => draw(dc, t + up) });
+                continue;
+            }
+            if (it is LRow row) above += row.Height;
+            res.Add(it);
+        }
+        return res;
+    }
+
+    /// <summary>Intrinsic widths of an absolutely positioned box (its own Abs marker does not make it zero).</summary>
+    private static (float min, float max) IntrinsicNoAbs(Div d, Ctx c)
+    {
+        var abs = d.Abs;
+        d.Abs = null;
+        try { return Intrinsic(d, c); }
+        finally { d.Abs = abs; }
+    }
 
 
     /// <summary>Fills LBlockStart.Total for every block in the list.</summary>
@@ -898,7 +945,7 @@ internal static class LayoutEngine
     /// </summary>
     internal static (float min, float max) Intrinsic(IElement el, Ctx c)
     {
-        if (el is Div { OutOfFlow: true }) return (0, 0);
+        if (el is Div { OutOfFlow: true } or Div { Abs: not null }) return (0, 0);
         float BorderW(Property p) => (c.Own(p) as Border)?.GetWidth() ?? 0;
         float margins = c.OwnF(Property.MARGIN_LEFT) + c.OwnF(Property.MARGIN_RIGHT);
         float frame = c.OwnF(Property.PADDING_LEFT) + c.OwnF(Property.PADDING_RIGHT) + BorderW(Property.BORDER_LEFT) + BorderW(Property.BORDER_RIGHT);

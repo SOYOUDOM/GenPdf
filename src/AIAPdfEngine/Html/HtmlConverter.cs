@@ -161,6 +161,7 @@ public static class HtmlConverter
         var doc = new Document(pdf, size) { SnapToCssPixels = !b.PdfHtml, CssOverflow = !b.PdfHtml };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         b.InstallPageDecorations(pdf);
+        b.InstallPositioned(pdf, b.MarginLeft / scale, b.MarginBottom / scale, b.MarginRight / scale, b.MarginTop / scale);
         if (scale < 1) InstallShrink(pdf, real, scale);
         if (b.Title != null) pdf.GetDocumentInfo().SetTitle(b.Title);
         foreach (var (k, v) in b.Meta)
@@ -1023,13 +1024,38 @@ internal sealed class HtmlBuilder
             FlushInline();
             if (st.Get("page-break-before") == "always" && result.Count > 0) result.Add(new AreaBreak());
             else if (st.Get("page-break-before") == "always" && parent.Tag == "body") result.Add(new AreaBreak());
-            var block = Block(child, st, avail);
-            if (block != null && _props.PdfHtml && st.Get("position") == "absolute" && block.Count > 0
-                && new[] { "top", "left", "right", "bottom" }.All(p => st.Get(p) is null or "auto"))
+            var position = st.Get("position");
+            // an absolutely positioned box without a positioned ancestor sizes against the initial containing block
+            var block = Block(child, st, !_props.PdfHtml && position is "absolute" or "fixed" && (position == "fixed" || !HasPositionedAncestor(child))
+                ? Math.Max(avail, _contentWidth) : avail);
+            bool offsets = new[] { "top", "left", "right", "bottom" }.Any(p => st.Get(p) is not (null or "auto"));
+            if (block != null && _props.PdfHtml && position == "absolute" && block.Count > 0 && !offsets)
             {
                 // iText: an absolutely positioned box without offsets stays at its static position but out of the flow
                 var d = block.Count == 1 && block[0] is Div only ? only : block.Aggregate(new Div(), (acc, b) => acc.Add(b));
                 d.OutOfFlow = true;
+                block = new List<IBlockElement> { d };
+            }
+            // pdfHTML 5 does not support position: fixed (laid out in flow)
+            else if (block != null && block.Count > 0 && (position == "absolute" || position == "fixed" && !_props.PdfHtml))
+            {
+                var d = block.Count == 1 && block[0] is Div only ? only : block.Aggregate(new Div(), (acc, b) => acc.Add(b));
+                var abs = new AbsPosition
+                {
+                    Top = OffsetValue(st, "top"), Right = OffsetValue(st, "right"), Bottom = OffsetValue(st, "bottom"), Left = OffsetValue(st, "left"),
+                    Z = int.TryParse(st.Get("z-index"), out var z) ? z : 0, PdfHtml = _props.PdfHtml
+                };
+                d.ContainingBlock = true;
+                if (position == "fixed" || offsets && !HasPositionedAncestor(child))
+                {
+                    // fixed: on every page, relative to the page area (Chrome print); absolute without a positioned
+                    // ancestor: relative to the initial containing block (the page area of the first page)
+                    _pageBoxes.Add((d, abs, position == "fixed"));
+                    if (st.Get("page-break-after") == "always") result.Add(new AreaBreak());
+                    continue;
+                }
+                abs.Initial = !HasPositionedAncestor(child);
+                d.Abs = abs;
                 block = new List<IBlockElement> { d };
             }
             if (block != null) result.AddRange(block);
@@ -2004,6 +2030,7 @@ internal sealed class HtmlBuilder
         }
         // pdfHTML 5 has no transform-origin (always the centre of the box)
         if (TransformOf(st, origin: !_props.PdfHtml) is { } tr) el.SetTransform(tr);
+        if (el is Div pdiv && st.Get("position") is "relative" or "absolute" or "sticky" or "fixed") pdiv.ContainingBlock = true;
         string ov(string axis) => (st.Get("overflow-" + axis) ?? st.Get("overflow") ?? "visible").Trim().ToLowerInvariant().Split(' ')[0];
         bool clip = !image && (ov("x") is "hidden" or "clip" or "scroll" or "auto" || ov("y") is "hidden" or "clip" or "scroll" or "auto");
         if (clip) el.SetOverflow(OverflowPropertyValue.HIDDEN);
@@ -2018,6 +2045,50 @@ internal sealed class HtmlBuilder
             if (max != null) el.SetMaxHeight(max.Value + pad);
         }
         if (BoxShadowsOf(st) is { } shadows) el.SetBoxShadow(shadows);
+    }
+
+    private static UnitValue? OffsetValue(ComputedStyle st, string side)
+    {
+        var v = st.Get(side);
+        if (v == null || v.Trim() == "auto") return null;
+        if (st.Percent(side) is float pct) return UnitValue.CreatePercentValue(pct);
+        return st.Length(side) is float l ? UnitValue.CreatePointValue(l) : null;
+    }
+
+    private bool HasPositionedAncestor(HtmlNode n)
+    {
+        for (var p = n.Parent; p != null && p.Tag is not ("body" or "html"); p = p.Parent)
+            if (!p.IsText && Style(p).Get("position") is "relative" or "absolute" or "fixed" or "sticky") return true;
+        return false;
+    }
+
+    /// <summary>Absolutely positioned boxes without a positioned ancestor (first page) and fixed boxes (every page).</summary>
+    private readonly List<(Div box, AbsPosition pos, bool everyPage)> _pageBoxes = new();
+
+    /// <summary>Draws the page-level positioned boxes relative to the page area (x, y = bottom left, w, h).</summary>
+    public void InstallPositioned(PdfDocument pdf, float left, float bottom, float right, float top)
+    {
+        if (_pageBoxes.Count == 0) return;
+        var boxes = _pageBoxes.ToList();
+        pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
+        {
+            var page = e.GetPage();
+            int n = e.GetDocument().GetPageNumber(page);
+            var size = page.GetPageSize();
+            var area = new Rectangle(left, bottom, size.GetWidth() - left - right, size.GetHeight() - top - bottom);
+            var cb = new Div();
+            cb.ContainingBlock = true;
+            cb.SetMargin(0).SetPadding(0).SetMinHeight(area.GetHeight());
+            foreach (var (box, pos, every) in boxes)
+            {
+                if (!every && n != 1) continue;
+                box.Abs = pos;
+                cb.Add(box);
+            }
+            if (cb.IsEmpty()) return;
+            using var canvas = new Canvas(page, area);
+            canvas.Add(cb);
+        });
     }
 
     private static float? OffsetOf(ComputedStyle st, string side, float? pctBase)
@@ -2143,9 +2214,12 @@ internal sealed class HtmlBuilder
     }
 
     /// <summary>First/last child margins collapse through a parent without padding or border.</summary>
-    private static void CollapseIntoParent(IBlockElement parent, List<IBlockElement> kids, ComputedStyle st)
+    private void CollapseIntoParent(IBlockElement parent, List<IBlockElement> kids, ComputedStyle st)
     {
         if (kids.Count == 0) return;
+        // a box that establishes a block formatting context keeps its children's margins (CSS 2.1 8.3.1)
+        if (!_props.PdfHtml && (st.Get("position") is "absolute" or "fixed"
+            || (st.Get("overflow") ?? "visible") is not "visible" || st.Display is "flow-root" or "inline-block")) return;
         if ((st.Length("padding-top") ?? 0) == 0 && BorderOf(st, "top") == null && kids[0].GetOwnProperty(Property.MARGIN_TOP) is float ct && ct > 0)
         {
             float pt = parent.GetOwnProperty(Property.MARGIN_TOP) as float? ?? 0;

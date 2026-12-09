@@ -94,10 +94,25 @@ public class Div : BlockElement<Div>
     /// width, but takes no space in the flow and does not count for the container's intrinsic width (iText positioned renderers).
     /// </summary>
     internal bool OutOfFlow;
+    /// <summary>CSS position: absolute (or fixed) with its offsets: laid out against the nearest containing block.</summary>
+    internal AbsPosition? Abs;
+    /// <summary>A positioned box (CSS position other than static): the containing block of absolutely positioned descendants.</summary>
+    internal bool ContainingBlock;
     public Div Add(IBlockElement element) { Children.Add(element); return this; }
     public Div Add(Image image) { Children.Add(image); return this; }
     public Div Add(AreaBreak areaBreak) { Children.Add(areaBreak); return this; }
     public Div SetFillAvailableArea(bool fill) => this;
+}
+
+/// <summary>Offsets of an absolutely positioned box (null = auto); percentages refer to the containing block.</summary>
+internal sealed class AbsPosition
+{
+    public UnitValue? Top, Right, Bottom, Left;
+    public int Z;
+    /// <summary>pdfHTML: the static position is the top of the containing block's padding box and an auto width fills it.</summary>
+    public bool PdfHtml;
+    /// <summary>No positioned ancestor: the containing block is the initial one (the page area), even inside a table cell.</summary>
+    public bool Initial;
 }
 
 public class ListItem : Div

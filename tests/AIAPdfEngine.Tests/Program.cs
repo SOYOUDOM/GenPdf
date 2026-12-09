@@ -797,6 +797,31 @@ Test("HTML: position:relative offsets, transform, overflow clip and fixed height
     Assert(content.Contains(" f*") || content.Contains("gs"), "shadow / opacity drawn");
 });
 
+Test("HTML: position:absolute/fixed with offsets (pdfHTML 5.0.2 and Chrome output), z-index layers", () =>
+{
+    const string html = "<!DOCTYPE html><html><body style='font:12px Helvetica'><p>Flow 1</p>" +
+        "<div style='position:relative;border:1px solid;height:100px;padding:10px;margin-left:50px;width:300px'><p>In container</p>" +
+        "<div style='position:absolute;top:20px;left:30px'>ABSTL</div><div style='position:absolute;bottom:5px;right:10px'>ABSBR</div>" +
+        "<div style='position:absolute;top:40px;left:10px;right:10px;background:#ddd'>ABSLR</div><div style='position:absolute;left:150px'>ABSSTATIC</div></div>" +
+        "<div style='position:absolute;top:300px;left:200px;width:100px'>PAGEABS</div><div style='position:fixed;bottom:20px;right:20px'>FIXEDBOX</div>" +
+        "<p>Flow 2</p><div style='page-break-before:always'>Page two</div></body></html>";
+    var p = Html(html, PdfHtmlProps());
+    Near(TextAt(p, "ABSTL"), 96.75f, 753.97f, "pdfHTML top/left");
+    Near(TextAt(p, "ABSBR"), 89.25f, 693.07f, "pdfHTML bottom/right");
+    Near(TextAt(p, "ABSLR"), 81.75f, 738.97f, "pdfHTML left+right");
+    Near(TextAt(p, "ABSSTATIC"), 186.75f, 768.97f, "pdfHTML static top");
+    Near(TextAt(p, "PAGEABS"), 186, 573.07f, "pdfHTML page-level");
+    Near(TextAt(p, "FIXEDBOX"), 36, 678.22f, "pdfHTML: fixed is not supported (static)");
+    var c = Html(html);
+    bool Close((float X, float Y) a, float x, float y) => Math.Abs(a.X - x) < 1 && Math.Abs(a.Y - y) < 1;
+    Assert(Close(TextAt(c, "ABSTL"), 94.5f, 761.67f) && Close(TextAt(c, "ABSBR"), 273.98f, 700.92f) && Close(TextAt(c, "ABSSTATIC"), 184.5f, 740.67f)
+        && Close(TextAt(c, "PAGEABS"), 177.75f, 580.92f) && Close(TextAt(c, "FIXEDBOX"), 506.48f, 46.17f), "Chrome positions");
+    using var d = new PdfDocument(new PdfReader(c));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(2), st);
+    Assert(st.GetChunks().Any(k => k.Text.Contains("FIXEDBOX")), "fixed box repeated on page 2");
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

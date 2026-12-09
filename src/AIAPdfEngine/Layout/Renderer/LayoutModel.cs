@@ -25,8 +25,70 @@ internal sealed class LRow : LItem
     public List<LRow>? Footer;                     // table footer rows drawn before a page break
     public float FooterHeight;
     public LineGroup? Group;                       // the paragraph this line belongs to (orphans/widows control)
+    public AbsRow? Abs;                            // an absolutely positioned box waiting for its containing block
     public int LineIndex;
     public static LRow Space(float h, bool collapsible = false) => new() { Height = h, Spacer = true, Collapsible = collapsible };
+}
+
+/// <summary>An absolutely positioned box, laid out once its containing block is known.</summary>
+internal sealed class AbsRow
+{
+    public AbsPosition Pos = null!;
+    public float StaticX, StaticW;
+    /// <summary>(x, available width, shrink-to-fit width or null) → the box's items (margins included).</summary>
+    public Func<float, float, List<LItem>> Layout = null!;
+    /// <summary>Min/max-content width of the box (margins included).</summary>
+    public Func<(float min, float max)> Intrinsic = null!;
+    public bool OwnWidth;
+    /// <summary>The initial containing block (page area x, width) when the box has no positioned ancestor.</summary>
+    public (float x, float w)? Icb;
+
+    /// <summary>
+    /// Positions the box in a containing block (padding box x, width, height; <paramref name="staticTop"/> = distance of
+    /// its static position below the padding box top) and returns a zero-height row drawing it on a z-index layer.
+    /// </summary>
+    public LRow Resolve(float cbX, float cbW, float cbH, float staticTop, float cbContentW)
+    {
+        var p = Pos;
+        if (Icb is { } icb && !p.PdfHtml) { cbX = icb.x; cbW = icb.w; cbContentW = icb.w; }
+        float? l = p.Left?.Resolve(cbW), r = p.Right?.Resolve(cbW), t = p.Top?.Resolve(cbH), b = p.Bottom?.Resolve(cbH);
+        float x, avail;
+        if (l != null && r != null) { x = cbX + l.Value; avail = Math.Max(1, cbW - l.Value - r.Value); }
+        else if (p.PdfHtml)
+        {
+            // iText: an auto width fills the containing block's content width less the offsets
+            avail = Math.Max(1, (l == null && r == null ? StaticW : cbContentW) - (l ?? 0) - (r ?? 0));
+            x = l != null ? cbX + l.Value : r != null ? cbX + cbW - r.Value - avail : StaticX;
+        }
+        else
+        {
+            float room = l != null ? cbW - l.Value : r != null ? cbW - r.Value : cbX + cbW - StaticX;
+            float w = room;
+            if (!OwnWidth)
+            {
+                var (mi, ma) = Intrinsic();
+                w = Math.Min(Math.Max(mi, room), ma);   // shrink-to-fit (CSS 2.1 10.3.7)
+            }
+            avail = Math.Max(1, w);
+            x = l != null ? cbX + l.Value : r != null ? cbX + cbW - r.Value - avail : StaticX;
+        }
+        var items = Layout(x, avail);
+        if (OwnWidth && l == null && r != null && !p.PdfHtml)
+        {
+            // right-anchored box with its own width: align its border box to the right offset
+            float bx = items.OfType<LBlockStart>().FirstOrDefault()?.Deco?.X ?? x, bw = items.OfType<LBlockStart>().FirstOrDefault()?.Deco?.Width ?? avail;
+            float shift = cbX + cbW - r.Value - (bx + bw);
+            if (Math.Abs(shift) > 0.01f) items = Layout(x + shift, avail);
+        }
+        float h = LayoutEngine.Height(items);
+        float y = t ?? (b != null ? cbH - b.Value - h : staticTop);
+        int z = p.Z;
+        return new LRow { Height = 0, OutOfFlow = true, Anchored = true, Draw = (dc, top) =>
+        {
+            float boxTop = top - y;
+            dc.AddLayer(z, d => new Paginator(d, boxTop, -100000, null).Place(items));
+        } };
+    }
 }
 
 /// <summary>The line rows of one paragraph, for orphans/widows control.</summary>
@@ -251,6 +313,40 @@ internal sealed class DrawContext
     public float SnapY(float y) => float.IsNaN(SnapTop) ? y : SnapTop - MathF.Round((SnapTop - y) / 0.75f, MidpointRounding.AwayFromZero) * 0.75f;
 
     public long NextKey() => ++_seq;
+
+    private readonly List<(int z, long seq, Action<PdfCanvas>[] scopes, Action<DrawContext> draw)> _layers = new();
+
+    /// <summary>
+    /// Positioned content painted after the in-flow content of the page (z ≥ 0, CSS painting order) or below it (z &lt; 0),
+    /// in z-index then document order.
+    /// </summary>
+    public void AddLayer(int z, Action<DrawContext> draw) => _layers.Add((z, NextKey(), _scopes.Select(sc => sc.apply).ToArray(), draw));
+
+    private void FlushLayers()
+    {
+        for (int guard = 0; _layers.Count > 0 && guard < 20; guard++)
+        {
+            var batch = _layers.OrderBy(l => l.z).ThenBy(l => l.seq).ToList();
+            _layers.Clear();
+            foreach (var (z, seq, scopes, draw) in batch)
+            {
+                if (z < 0 && Page != null)
+                {
+                    // below the in-flow content: drawn into the under-content stream
+                    var saved = Canvas;
+                    Canvas = new PdfCanvas(Page, true);
+                    Canvas.SaveState(); foreach (var ap in scopes) ap(Canvas);
+                    draw(this);
+                    Canvas.RestoreState();
+                    Canvas = saved;
+                    continue;
+                }
+                Canvas.SaveState(); foreach (var ap in scopes) ap(Canvas);
+                draw(this);
+                Canvas.RestoreState();
+            }
+        }
+    }
     public void AddUnder(long key, Action<PdfCanvas> a)
     {
         if (_scopes.Count == 0) { _under.Add((key, a)); return; }
@@ -267,6 +363,7 @@ internal sealed class DrawContext
     /// <summary>Writes the deferred backgrounds (of blocks split across pages) under the page content.</summary>
     public void FlushUnder()
     {
+        FlushLayers();
         if (_under.Count == 0) return;
         var target = Page != null ? new PdfCanvas(Page, true) : Canvas;
         foreach (var (_, a) in _under.OrderBy(u => u.key)) a(target);
@@ -414,6 +511,12 @@ internal sealed class Paginator
 
     private void PlaceRow(LRow r)
     {
+        if (r.Abs != null)
+        {
+            // no containing block in the layout (the root): the box is placed at its static position
+            r.Abs.Resolve(r.Abs.StaticX, r.Abs.StaticW, Math.Max(0, Y - Bottom), 0, r.Abs.StaticW).Draw!(Ctx, Y);
+            return;
+        }
         if (r.Spacer)
         {
             if (!Static && AtTop && r.Collapsible && !_keepTopMargins) return;
