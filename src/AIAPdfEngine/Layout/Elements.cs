@@ -98,6 +98,8 @@ public class Div : BlockElement<Div>
     internal AbsPosition? Abs;
     /// <summary>A positioned box (CSS position other than static): the containing block of absolutely positioned descendants.</summary>
     internal bool ContainingBlock;
+    /// <summary>CSS display: flow-root (or another reason to start a block formatting context).</summary>
+    internal bool FlowRoot;
     public Div Add(IBlockElement element) { Children.Add(element); return this; }
     public Div Add(Image image) { Children.Add(image); return this; }
     public Div Add(AreaBreak areaBreak) { Children.Add(areaBreak); return this; }

@@ -26,6 +26,7 @@ internal sealed class LRow : LItem
     public float FooterHeight;
     public LineGroup? Group;                       // the paragraph this line belongs to (orphans/widows control)
     public AbsRow? Abs;                            // an absolutely positioned box waiting for its containing block
+    public float NeedSpace;                        // floats: room needed below the row's position (moves to the next page)
     public int LineIndex;
     public static LRow Space(float h, bool collapsible = false) => new() { Height = h, Spacer = true, Collapsible = collapsible };
 }
@@ -523,6 +524,7 @@ internal sealed class Paginator
             Y -= Static ? r.Height : Math.Min(r.Height, Math.Max(0, Y - Bottom));
             return;
         }
+        if (!Static && r.NeedSpace > 0 && r.NeedSpace > Y - Bottom + 0.01f && !AtTop && r.NeedSpace <= Top - Bottom) Break(null, false);
         if (!Static && r.Group is { } g)
         {
             if (ReferenceEquals(r, _breakBefore))

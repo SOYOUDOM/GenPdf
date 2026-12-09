@@ -28,6 +28,35 @@ internal sealed class Ctx
     }
     public Ctx Child(IPropertyContainer el) => new(el, this);
 
+    // ---- floats: vertical positions inside the block formatting context (y down from its content top)
+    /// <summary>This element establishes a block formatting context (its floats stay inside, its content does not wrap around outside floats).</summary>
+    public bool Bfc;
+    /// <summary>The y of this element's margin top in its formatting context is known (<see cref="Y"/>).</summary>
+    public bool YKnown;
+    public float Y;
+    /// <summary>y of the content top (for its lines and children); set by Frame.</summary>
+    public float ContentY;
+    public bool ContentYKnown;
+    /// <summary>Set by LayoutChildren: the y of the next child's margin top.</summary>
+    public float NextChildY;
+    private FloatContext? _floats;
+
+    /// <summary>The floats this element's content flows around (null when positions are not tracked).</summary>
+    public FloatContext? FloatArea
+    {
+        get
+        {
+            for (var k = this; k != null; k = k.Parent)
+            {
+                if (k.Bfc || k.Parent == null) return k._floats ??= new FloatContext();
+                if (!k.YKnown) return null;
+            }
+            return null;
+        }
+    }
+
+    public void ResetFloats() => _floats = null;
+
     public object? Get(Property p)
     {
         var v = El.GetOwnProperty(p);
@@ -48,6 +77,56 @@ internal sealed class Ctx
     public float OwnF(Property p, float def = 0) => Own(p) switch { float f => f, double d => (float)d, int i => i, _ => def };
 }
 
+/// <summary>Floats placed in a block formatting context (x in page coordinates, y down from its content top).</summary>
+internal sealed class FloatContext
+{
+    private readonly List<(float x0, float x1, float y0, float y1, bool left)> _f = new();
+    private float _lastTop;
+    public bool HasFloats => _f.Count > 0;
+
+    /// <summary>Free band [left, right) for a box at y with height h, and where it next changes.</summary>
+    public (float left, float right, float? next) Band(float y, float h, float cx, float cw)
+    {
+        float l = cx, r = cx + cw;
+        float? next = null;
+        float bottom = y + Math.Max(h, 0.01f);
+        foreach (var f in _f)
+        {
+            if (f.y0 >= bottom - 0.001f || f.y1 <= y + 0.001f) continue;
+            if (f.left) l = Math.Max(l, f.x1); else r = Math.Min(r, f.x0);
+            if (next == null || f.y1 < next) next = f.y1;
+        }
+        return (l, Math.Max(l, r), next);
+    }
+
+    /// <summary>Places a float of margin-box size w × h at or below y (CSS 2.1 9.5.1); returns its top and left.</summary>
+    public (float y, float x) Place(float y, float w, float h, bool left, float cx, float cw)
+    {
+        float top = Math.Max(y, _lastTop);
+        float x = left ? cx : cx + cw - w;
+        for (int guard = 0; guard < 1000; guard++)
+        {
+            var (l, r, next) = Band(top, h, cx, cw);
+            if (r - l >= w - 0.01f || next == null) { x = left ? l : r - w; break; }
+            top = next.Value;
+        }
+        _f.Add((x, x + w, top, top + h, left));
+        _lastTop = top;
+        return (top, x);
+    }
+
+    /// <summary>The y below the floats of the given side(s) (CSS clear).</summary>
+    public float ClearY(ClearPropertyValue side)
+    {
+        float y = float.NegativeInfinity;
+        foreach (var f in _f)
+            if (side == ClearPropertyValue.BOTH || (side == ClearPropertyValue.LEFT) == f.left) y = Math.Max(y, f.y1);
+        return y;
+    }
+
+    public float Bottom => _f.Count == 0 ? float.NegativeInfinity : _f.Max(f => f.y1);
+}
+
 /// <summary>
 /// Right edge of the content that does not fit its container (a table at its min-content width, a word longer than
 /// the line), like a browser's layout overflow. Used by the HTML converter for Chrome's print shrink-to-fit.
@@ -65,6 +144,9 @@ internal static class LayoutEngine
     public static List<LItem> LayoutBlock(IElement el, Ctx parent, float x, float width)
     {
         var c = parent.Child(el);
+        c.YKnown = parent.ContentYKnown;
+        c.Y = parent.NextChildY;
+        c.Bfc = parent.Parent == null || EstablishesBfc(el, c);
         if (el is Div { Abs: { } abs } ad)
         {
             var root = c;
@@ -160,11 +242,78 @@ internal static class LayoutEngine
     private static List<LItem> OutOfFlowRow(List<LItem> items) =>
         new() { new LRow { Height = 0, OutOfFlow = true, Draw = (ctx, top) => new Paginator(ctx, top, -100000, null).Place(items) } };
 
+    private static bool EstablishesBfc(IElement el, Ctx c) =>
+        el is Cell or Table or Image || el is Div { Abs: not null } or Div { OutOfFlow: true } or Div { ContainingBlock: true, FlowRoot: true }
+        || c.Own(Property.FLOAT) is FloatPropertyValue.LEFT or FloatPropertyValue.RIGHT
+        || c.Own(Property.OVERFLOW_X) is OverflowPropertyValue.HIDDEN || c.Own(Property.OVERFLOW_Y) is OverflowPropertyValue.HIDDEN
+        || el is Div { FlowRoot: true } || c.Parent?.El is Paragraph;
+
     private static List<LItem> LayoutChildren(IEnumerable<IElement> children, Ctx c, float x, float w)
     {
         var all = new List<LItem>();
-        foreach (var ch in children) all.AddRange(LayoutBlock(ch, c, x, w));
+        var fa = c.ContentYKnown ? c.FloatArea : null;
+        float y = c.ContentY;
+        foreach (var ch in children)
+        {
+            if (fa != null && ch.GetOwnProperty(Property.CLEAR) is ClearPropertyValue clear && clear != ClearPropertyValue.NONE)
+            {
+                float cy = fa.ClearY(clear);
+                if (cy > y + 0.01f) { all.Add(LRow.Space(cy - y)); y = cy; }
+            }
+            if (fa != null && ch.GetOwnProperty(Property.FLOAT) is FloatPropertyValue fv && fv != FloatPropertyValue.NONE && ch is not AreaBreak)
+            {
+                all.Add(PlaceFloat(ch, c, fa, y, x, w, fv == FloatPropertyValue.LEFT));
+                continue;
+            }
+            float bx = x, bw = w;
+            if (fa is { HasFloats: true } && (ch is Table || ch is Div { FlowRoot: true }
+                || ch.GetOwnProperty(Property.OVERFLOW_X) is OverflowPropertyValue.HIDDEN || ch.GetOwnProperty(Property.OVERFLOW_Y) is OverflowPropertyValue.HIDDEN))
+            {
+                // a box that establishes a formatting context is placed beside the floats, or below them when too narrow
+                float min = Intrinsic(ch, c.Child(ch)).min;
+                for (int guard = 0; guard < 100; guard++)
+                {
+                    var (l, r, next) = fa.Band(y, 1, x, w);
+                    if (r - l >= min - 0.01f || next == null) { bx = l; bw = r - l; break; }
+                    all.Add(LRow.Space(next.Value - y)); y = next.Value;
+                }
+            }
+            c.NextChildY = y;
+            var items = LayoutBlock(ch, c, bx, bw);
+            y += Height(items);
+            all.AddRange(items);
+        }
         return all;
+    }
+
+    /// <summary>
+    /// A float: laid out at its shrink-to-fit width, placed in the first band where it fits at or below y, drawn from a
+    /// zero-height row (the content that follows flows around it).
+    /// </summary>
+    private static LRow PlaceFloat(IElement el, Ctx c, FloatContext fa, float y, float x, float w, bool left)
+    {
+        var cc = c.Child(el);
+        float fw = w;
+        var (mi, ma) = Intrinsic(el, cc);
+        if (el is Image || cc.Own(Property.WIDTH) is not UnitValue { } uv || uv.IsPointValue())
+            fw = Math.Min(Math.Max(mi, Math.Min(ma, w)), Math.Max(ma, mi));
+        if (cc.Own(Property.WIDTH) is UnitValue pv && pv.IsPercentValue()) fw = pv.Resolve(w) + cc.OwnF(Property.MARGIN_LEFT) + cc.OwnF(Property.MARGIN_RIGHT);
+        c.NextChildY = y;
+        var items = LayoutBlock(el, c, x, fw);
+        float h = Height(items);
+        var (fy, fx) = fa.Place(y, fw, h, left, x, w);
+        float dx = fx - x, down = fy - y;
+        var t = AffineTransform.Translate(dx, 0);
+        return new LRow
+        {
+            Height = 0, OutOfFlow = true, Anchored = true, NeedSpace = down + h,
+            Draw = (dc, top) =>
+            {
+                if (dx != 0) dc.PushScope(cv => cv.ConcatMatrix(t), t);
+                new Paginator(dc, top - down, -100000, null).Place(items);
+                if (dx != 0) dc.PopScope();
+            }
+        };
     }
 
     /// <summary>
@@ -207,7 +356,17 @@ internal static class LayoutEngine
         }
         if (c.Probe != null && boxX + boxW > x + avail + 0.01f) c.Probe.Record(boxX + boxW);
         float innerX = boxX + wl + pl, innerW = Math.Max(1, boxW - wl - pl - pr - wr);
+        // boxes laid out outside a tracked flow (table cells, list items) start their own formatting context
+        if (!c.YKnown || c.El is Cell) c.Bfc = true;
+        if (c.Bfc) { c.ResetFloats(); c.ContentY = 0; c.ContentYKnown = true; }
+        else { c.ContentY = c.Y + mt + wt + pt; c.ContentYKnown = c.YKnown; }
         var inner = AnchorOutOfFlow(content(innerX, innerW), pt);
+        // a formatting context root grows to contain its floats (CSS 2.1 10.6.7)
+        if (c.Bfc && c.Parent != null && c.FloatArea is { HasFloats: true } own)
+        {
+            float fb = own.Bottom - Height(inner);
+            if (fb > 0.01f) inner.Add(LRow.Space(fb));
+        }
 
         float contentH = Height(inner);
         float frameH = wt + pt + contentH + pb + wb;
@@ -524,7 +683,16 @@ internal static class LayoutEngine
         public float Width, Ascent, Descent, Height, Baseline;
         public bool HardBreak, IsLast;
         public float Indent;
+        /// <summary>Floats: offset of the line from the left of the paragraph, its width (null = full) and the space above it.</summary>
+        public float X, Gap;
+        public float? W;
     }
+
+    /// <summary>
+    /// Available band for a line beside floats: given its offset below the paragraph's content top and its height, the
+    /// left offset and width it may use, and the offset where the band next changes (null = never).
+    /// </summary>
+    internal delegate (float x, float w, float? next) LineBand(float y, float h);
 
     private static bool IsCjk(char ch) => (ch >= 0x2E80 && ch <= 0x9FFF) || (ch >= 0xAC00 && ch <= 0xD7AF) || (ch >= 0xF900 && ch <= 0xFAFF) || (ch >= 0xFF00 && ch <= 0xFFEF);
 
@@ -632,20 +800,45 @@ internal static class LayoutEngine
     private static float CeilLayoutUnit(float pt) => MathF.Ceiling(pt / 0.75f * 64 - 0.001f) / 64 * 0.75f;
 
     /// <param name="overflowRoom">how far a word longer than the line may stick out of it (HTML) before it is split</param>
-    internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun, float overflowRoom = 0)
+    internal static List<Line> BreakLines(List<Atom> atoms, float width, float firstIndent, float tabWidth, Leading leading, float defaultSize, Run? defaultRun, float overflowRoom = 0, LineBand? band = null)
     {
         var lines = new List<Line>();
         var line = new Line { Indent = firstIndent };
         float avail = width - firstIndent;
+        float used = 0, strut = 0;
+        if (band != null) { var s0 = new Line(); Metrics(s0); strut = s0.Height; }
+
+        // beside floats: the line uses the band free at its position (CSS 2.1 9.5)
+        void Band()
+        {
+            if (band == null) return;
+            var (bx, bw, _) = band(used + line.Gap, strut);
+            line.X = bx; line.W = bw;
+            avail = bw - line.Indent;
+        }
+        // nothing fits next to the floats: the line moves down to where the band changes
+        bool MoveDown()
+        {
+            if (band == null || line.W == null || line.W >= width - 0.01f) return false;
+            var (_, _, next) = band(used + line.Gap, strut);
+            if (next == null || next.Value <= used + line.Gap + 0.01f) return false;
+            line.Gap = next.Value - used;
+            Band();
+            return true;
+        }
 
         void Finish(bool hard)
         {
             while (line.Atoms.Count > 0 && line.Atoms[^1].Space) { line.Width -= line.Atoms[^1].Width; line.Atoms.RemoveAt(line.Atoms.Count - 1); }
             line.HardBreak = hard;
+            Metrics(line);
             lines.Add(line);
+            used += line.Gap + line.Height;
             line = new Line();
             avail = width;
+            Band();
         }
+        Band();
 
         for (int i = 0; i < atoms.Count; i++)
         {
@@ -671,6 +864,7 @@ internal static class LayoutEngine
             void AddGroup() { for (int k = i; k <= last; k++) { line.Atoms.Add(atoms[k]); line.Width += atoms[k].Width; } i = last; }
             if (line.Width + gw <= avail + 0.001f || a.Space) { AddGroup(); continue; }
             if (line.Atoms.Any(x => !x.Space)) Finish(false);
+            while (gw > avail + 0.001f && line.Atoms.Count == 0 && MoveDown()) { }
             if (gw <= avail + overflowRoom + 0.001f) { AddGroup(); continue; }
             // a word longer than the whole line: its pieces in different runs may break apart, then it splits by characters
             if (last > i && a.Width <= avail + overflowRoom + 0.001f) { line.Atoms.Add(a); line.Width += a.Width; continue; }
@@ -693,8 +887,9 @@ internal static class LayoutEngine
         }
         if (line.Atoms.Count > 0 || lines.Count == 0) Finish(false);
         if (lines.Count > 0) lines[^1].IsLast = true;
+        return lines;
 
-        foreach (var l in lines)
+        void Metrics(Line l)
         {
             float asc = 0, desc = 0, maxSize = 0;
             var used = l.Atoms.Count > 0 ? l.Atoms.Select(x => x.R).Distinct() : (defaultRun != null ? new[] { defaultRun } : Array.Empty<Run>());
@@ -766,7 +961,7 @@ internal static class LayoutEngine
                             _ => a.R.Rise
                         };
                 l.Ascent = asc; l.Descent = desc; l.Height = up + down; l.Baseline = up;
-                continue;
+                return;
             }
             bool hasImage = l.Atoms.Any(x => x.R.IsBox);
             float h = leading.Type == Leading.FIXED ? leading.Value : leading.Value * maxSize;
@@ -774,7 +969,6 @@ internal static class LayoutEngine
             l.Ascent = asc; l.Descent = desc; l.Height = h;
             l.Baseline = (h - (asc - desc)) / 2 + asc;
         }
-        return lines;
     }
 
     private static List<LItem> LayoutParagraph(Paragraph p, Ctx c, float x, float width)
@@ -792,7 +986,13 @@ internal static class LayoutEngine
                 if (widest > iw + 0.01f) c.Probe.Record(ix + widest);
             }
             float room = c.OverflowLimit is float lim ? Math.Max(0, lim - (ix + iw)) : 0;
-            var lines = BreakLines(atoms, iw, c.OwnF(Property.FIRST_LINE_INDENT), p.TabWidth, lead, defaultRun.Size, defaultRun, room);
+            LineBand? band = null;
+            if (c.FloatArea is { HasFloats: true } fa)
+            {
+                float y0 = c.ContentY, cx = ix, cw = iw;
+                band = (y, h) => { var (l, r, next) = fa.Band(y0 + y, h, cx, cw); return (l - cx, r - l, next - y0); };
+            }
+            var lines = BreakLines(atoms, iw, c.OwnF(Property.FIRST_LINE_INDENT), p.TabWidth, lead, defaultRun.Size, defaultRun, room, band);
             var align = c.Get(Property.TEXT_ALIGNMENT) is TextAlignment ta ? ta : TextAlignment.LEFT;
             var rows = new List<LItem>();
             int orphans = (c.Get(Property.ORPHANS_CONTROL) as ParagraphOrphansControl)?.GetMinOrphans() ?? 1;
@@ -803,7 +1003,8 @@ internal static class LayoutEngine
             foreach (var line in lines)
             {
                 var l = line;
-                var row = new LRow { Height = l.Height, Baseline = l.Baseline, Draw = (ctx, top) => DrawLine(ctx, l, ix, iw, top - l.Baseline, align) };
+                var row = new LRow { Height = l.Gap + l.Height, Baseline = l.Gap + l.Baseline,
+                    Draw = (ctx, top) => DrawLine(ctx, l, ix + l.X, l.W ?? iw, top - l.Gap - l.Baseline, align) };
                 if (group != null) { row.Group = group; row.LineIndex = group.Lines.Count; group.Lines.Add(row); }
                 rows.Add(row);
             }

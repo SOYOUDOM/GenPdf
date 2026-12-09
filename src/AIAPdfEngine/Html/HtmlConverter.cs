@@ -996,6 +996,8 @@ internal sealed class HtmlBuilder
     {
         var result = new List<IBlockElement>();
         InlineCtx? inline = null;
+        var savedSink = _floatSink;
+        _floatSink = result;
 
         void FlushInline()
         {
@@ -1062,6 +1064,7 @@ internal sealed class HtmlBuilder
             if (st.Get("page-break-after") == "always") result.Add(new AreaBreak());
         }
         FlushInline();
+        _floatSink = savedSink;
         // a leading page break in body is meaningless (except to force page 2 on purpose)
         if (result.Count > 0 && result[0] is AreaBreak && parent.Tag == "body") result.RemoveAt(0);
         CollapseSiblingMargins(result);
@@ -1093,7 +1096,9 @@ internal sealed class HtmlBuilder
         if (st.Display == "table") return WithCaption(n, st, avail, Table(n, st, avail));
         if (st.Display is "flex" or "inline-flex" && !(st.Get("flex-direction") ?? "row").StartsWith("column")) return FlexRow(n, st, avail);
         if (st.Display is "grid" or "inline-grid" && st.Get("grid-template-columns") is { } gtc) return GridRows(n, st, avail, gtc);
-        bool hasBlocks = n.Children.Any(c => !c.IsText && Style(c).Display != "none" && IsBlock(c));
+        // floats inside the inline content: laid out as a block container so they stay inside this box
+        bool hasBlocks = n.Children.Any(c => !c.IsText && Style(c).Display != "none"
+            && (IsBlock(c) || c.Tag != "br" && Style(c).Get("float")?.Trim().ToLowerInvariant() is "left" or "right"));
         if (!hasBlocks)
         {
             var ctx = NewInline(st);
@@ -1305,9 +1310,18 @@ internal sealed class HtmlBuilder
         return extra == null ? fallbacks : fallbacks.Concat(extra.Distinct()).ToArray();
     }
 
+    /// <summary>Block list being built by <see cref="Blocks"/>: floats met inside inline content go there, before the paragraph.</summary>
+    private List<IBlockElement>? _floatSink;
+
     private void AddInline(InlineCtx ctx, HtmlNode n, ComputedStyle st, float avail)
     {
         if (st.Display == "none") return;
+        if (_floatSink != null && n.Tag != "br" && st.Get("float")?.Trim().ToLowerInvariant() is "left" or "right" && st.Get("position") is not ("absolute" or "fixed"))
+        {
+            // a float is a block taken out of the line: it starts at the top of the paragraph and the text wraps around it
+            if (Block(n, st, avail) is { } fb) _floatSink.AddRange(fb);
+            return;
+        }
         if (n.Id.Length > 0) ctx.PendingDestination = n.Id;
         if (n.Tag == "a" && n.Attr("name") is { } aname && aname.Length > 0) ctx.PendingDestination = aname;
         switch (n.Tag)
@@ -1980,7 +1994,7 @@ internal sealed class HtmlBuilder
         if (st.Length("border-radius", avail) is float radius && radius > 0) el.SetBorderRadius(radius);
 
         bool autoLeft = st.Get("margin-left") == "auto", autoRight = st.Get("margin-right") == "auto";
-        if (!image && !table && st.Get("width") is { } wv && wv != "auto" && !isBody)
+        if (!image && !table && st.Get("width") is { } wv && wv != "auto")
         {
             if (st.Percent("width") is float pct) el.SetWidth(UnitValue.CreatePercentValue(pct));
             else if (st.Length("width", avail) is float w)
@@ -1990,11 +2004,16 @@ internal sealed class HtmlBuilder
                 el.SetWidth(_props.PdfHtml ? w : Math.Min(w, avail));
             }
         }
-        else if (!image && !table && st.Length("max-width", avail) is float mw && mw < avail && !isBody)
+        else if (!image && !table && st.Length("max-width", avail) is float mw && mw < avail)
             el.SetWidth(st.Percent("max-width") is float mp ? UnitValue.CreatePercentValue(mp) : UnitValue.CreatePointValue(mw));
         if (autoLeft && autoRight) el.SetHorizontalAlignment(HorizontalAlignment.CENTER);
         else if (autoLeft) el.SetHorizontalAlignment(HorizontalAlignment.RIGHT);
-        else if (st.Get("float") == "right") el.SetHorizontalAlignment(HorizontalAlignment.RIGHT);
+        var fl = st.Get("float")?.Trim().ToLowerInvariant();
+        if (fl is "left" or "right" && st.Get("position") is not ("absolute" or "fixed"))
+            el.SetProperty(Property.FLOAT, fl == "left" ? FloatPropertyValue.LEFT : FloatPropertyValue.RIGHT);
+        var clr = st.Get("clear")?.Trim().ToLowerInvariant();
+        if (clr is "left" or "right" or "both")
+            el.SetProperty(Property.CLEAR, clr == "left" ? ClearPropertyValue.LEFT : clr == "right" ? ClearPropertyValue.RIGHT : ClearPropertyValue.BOTH);
 
         if (!image && !table)
         {
@@ -2031,6 +2050,7 @@ internal sealed class HtmlBuilder
         // pdfHTML 5 has no transform-origin (always the centre of the box)
         if (TransformOf(st, origin: !_props.PdfHtml) is { } tr) el.SetTransform(tr);
         if (el is Div pdiv && st.Get("position") is "relative" or "absolute" or "sticky" or "fixed") pdiv.ContainingBlock = true;
+        if (el is Div fdiv && st.Display is "flow-root" or "inline-block" or "table-cell") fdiv.FlowRoot = true;
         string ov(string axis) => (st.Get("overflow-" + axis) ?? st.Get("overflow") ?? "visible").Trim().ToLowerInvariant().Split(' ')[0];
         bool clip = !image && (ov("x") is "hidden" or "clip" or "scroll" or "auto" || ov("y") is "hidden" or "clip" or "scroll" or "auto");
         if (clip) el.SetOverflow(OverflowPropertyValue.HIDDEN);
@@ -2206,17 +2226,22 @@ internal sealed class HtmlBuilder
     {
         for (int i = 1; i < blocks.Count; i++)
         {
-            if (blocks[i] is AreaBreak || blocks[i - 1] is AreaBreak) continue;
-            if (blocks[i - 1].GetOwnProperty(Property.MARGIN_BOTTOM) is float prevB && blocks[i].GetOwnProperty(Property.MARGIN_TOP) is float curT
+            // floats do not take part: an in-flow block collapses with the previous in-flow block
+            int j = i - 1;
+            while (j > 0 && IsFloat(blocks[j])) j--;
+            if (blocks[i] is AreaBreak || blocks[j] is AreaBreak || IsFloat(blocks[i]) || IsFloat(blocks[j])) continue;
+            if (blocks[j].GetOwnProperty(Property.MARGIN_BOTTOM) is float prevB && blocks[i].GetOwnProperty(Property.MARGIN_TOP) is float curT
                 && prevB > 0 && curT > 0)
                 blocks[i].SetProperty(Property.MARGIN_TOP, Math.Max(0, Math.Max(prevB, curT) - prevB));
         }
     }
 
+    private static bool IsFloat(IBlockElement b) => b.GetOwnProperty(Property.FLOAT) is FloatPropertyValue.LEFT or FloatPropertyValue.RIGHT;
+
     /// <summary>First/last child margins collapse through a parent without padding or border.</summary>
     private void CollapseIntoParent(IBlockElement parent, List<IBlockElement> kids, ComputedStyle st)
     {
-        if (kids.Count == 0) return;
+        if (kids.Count == 0 || IsFloat(kids[0]) || IsFloat(kids[^1])) return;
         // a box that establishes a block formatting context keeps its children's margins (CSS 2.1 8.3.1)
         if (!_props.PdfHtml && (st.Get("position") is "absolute" or "fixed"
             || (st.Get("overflow") ?? "visible") is not "visible" || st.Display is "flow-root" or "inline-block")) return;

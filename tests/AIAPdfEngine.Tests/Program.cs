@@ -822,6 +822,22 @@ Test("HTML: position:absolute/fixed with offsets (pdfHTML 5.0.2 and Chrome outpu
     Assert(st.GetChunks().Any(k => k.Text.Contains("FIXEDBOX")), "fixed box repeated on page 2");
 });
 
+Test("HTML: float left/right with text wrapping and clear (pdfHTML 5.0.2 output)", () =>
+{
+    var b = Html("<!DOCTYPE html><html><head><style>body{font:13px/1.4 Arial,Helvetica,sans-serif}.w{width:560px}" +
+        ".l{float:left;width:120px;height:80px;background:#9cf;margin:0 10px 6px 0}.r{float:right;width:100px;height:120px;background:#fc9;margin:0 0 6px 10px}" +
+        "</style></head><body><div class=w><h3>Floats</h3><div class=l>LEFT</div><div class=r>RIGHT</div>" +
+        "<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>" +
+        "<p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</p>" +
+        "<p style='clear:both'>Cleared paragraph below both floats.</p></div></body></html>", PdfHtmlProps());
+    Near(TextAt(b, "LEFT"), 36, 757.4f, "left float");
+    Near(TextAt(b, "RIGHT"), 381, 757.4f, "right float");
+    Near(TextAt(b, "Lorem"), 133.5f, 757.4f, "first line beside the floats");
+    Near(TextAt(b, "commodo"), 133.5f, 702.8f, "fifth line still beside the left float");
+    Near(TextAt(b, "Duis"), 36, 679.4f, "below the left float: full width");
+    Near(TextAt(b, "Cleared"), 36, 628.7f, "clear: both");
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

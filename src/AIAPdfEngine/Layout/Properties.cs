@@ -38,8 +38,17 @@ namespace AIAPdfEngine.Layout.Properties
         /// <summary><see cref="LayoutPosition"/> constant (int) with the offsets <see cref="TOP"/>/<see cref="LEFT"/>/<see cref="RIGHT"/>/<see cref="BOTTOM"/> (float points).</summary>
         POSITION, TOP, LEFT, RIGHT, BOTTOM,
         /// <summary>Stacking order of positioned elements (int, CSS <c>z-index</c>).</summary>
-        Z_INDEX
+        Z_INDEX,
+        /// <summary><see cref="FloatPropertyValue"/>: the block floats to the left/right and following content wraps around it.</summary>
+        FLOAT,
+        /// <summary><see cref="ClearPropertyValue"/>: the block moves below earlier floats.</summary>
+        CLEAR
     }
+
+    /// <summary>CSS <c>float</c>.</summary>
+    public enum FloatPropertyValue { NONE, LEFT, RIGHT }
+    /// <summary>CSS <c>clear</c>.</summary>
+    public enum ClearPropertyValue { NONE, LEFT, RIGHT, BOTH }
 
     /// <summary>Positioning schemes (iText <c>LayoutPosition</c>).</summary>
     public static class LayoutPosition
