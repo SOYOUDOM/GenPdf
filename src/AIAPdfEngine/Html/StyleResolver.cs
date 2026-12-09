@@ -50,7 +50,7 @@ public sealed class ComputedStyle
     public float? Length(string prop, float? percentBase = null)
     {
         var v = Get(prop);
-        var l = CssValues.Length(v, FontSize, RootFontSize, out var pct);
+        var l = CssValues.Length(v, FontSize, RootFontSize, percentBase, out var pct);
         if (l != null) return l;
         if (pct != null && percentBase != null) return pct.Value / 100f * percentBase.Value;
         return null;

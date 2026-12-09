@@ -38,10 +38,14 @@ public class ConverterProperties
     /// <summary>Imitate iText pdfHTML (default) or Chrome's print-to-PDF. See <see cref="HtmlRenderingMode"/>.</summary>
     public ConverterProperties SetRenderingMode(HtmlRenderingMode mode) { Mode = mode; return this; }
     internal bool PdfHtml => Mode == HtmlRenderingMode.PdfHtml;
-    /// <summary>CSS media type: "print" (Chrome mode) or "screen" (pdfHTML mode) unless set (like pdfHTML's MediaDeviceDescription).</summary>
+    /// <summary>
+    /// CSS media type for @media rules and media attributes: "print" in Chrome mode; in pdfHTML mode the default device of
+    /// pdfHTML (type "all": neither print nor screen rules apply, width and height 0) unless set (like pdfHTML's
+    /// MediaDeviceDescription, e.g. "print" or "screen").
+    /// </summary>
     public ConverterProperties SetMediaType(string mediaType) { Medium = mediaType.ToLowerInvariant(); return this; }
     internal string? Medium;
-    internal string MediaType => Medium ?? (PdfHtml ? "screen" : "print");
+    internal string MediaType => Medium ?? (PdfHtml ? "all" : "print");
     internal string? BaseUri;
     internal FontProvider? Fonts;
     internal IResourceRetriever? Retriever;
@@ -167,6 +171,7 @@ public static class HtmlConverter
         }
         pdf.GetDocumentInfo().SetCreator("AIAPdfEngine HtmlConverter");
         foreach (var e in elements) doc.Add(e);
+        HtmlBuilder.ResetViewport();
         return doc;
     }
 
@@ -208,7 +213,9 @@ public static class HtmlConverter
         var b = new HtmlBuilder(props ?? new ConverterProperties());
         var root = HtmlParser.Parse(html);
         b.Prepare(root);
-        return b.Build(root, b.PageSize.GetWidth() - b.MarginLeft - b.MarginRight);
+        var result = b.Build(root, b.PageSize.GetWidth() - b.MarginLeft - b.MarginRight);
+        HtmlBuilder.ResetViewport();
+        return result;
     }
 }
 
@@ -239,6 +246,7 @@ internal sealed class HtmlBuilder
     public HtmlBuilder(ConverterProperties props)
     {
         _props = props;
+        SetViewport(props.PageSize ?? PageSize.A4, props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28));
         _fonts = props.Fonts ?? new DefaultFontProvider();
         if (!_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
         _baseDir = props.BaseUri ?? Directory.GetCurrentDirectory();
@@ -246,6 +254,25 @@ internal sealed class HtmlBuilder
         _retriever = props.Retriever ?? (IsRemote(_baseDir) ? null : new LocalResourceRetriever(_baseDir));
         if (props.PageSize != null) PageSize = props.PageSize;
         if (props.Margin is float m) MarginTop = MarginRight = MarginBottom = MarginLeft = m;
+    }
+
+    /// <summary>
+    /// Viewport for vw/vh units and @media width/height: the page area (Chrome prints with the page area as the viewport).
+    /// pdfHTML mode evaluates media features against pdfHTML's default device (all 0, see CssParser.MediaITextDevice).
+    /// </summary>
+    internal void SetViewport(PageSize size, float top, float right, float bottom, float left)
+    {
+        float w = Math.Max(1, size.GetWidth() - left - right), h = Math.Max(1, size.GetHeight() - top - bottom);
+        CssValues.ViewportWidth = w; CssValues.ViewportHeight = h;
+        CssParser.MediaWidth = w; CssParser.MediaHeight = h;
+        CssParser.MediaITextDevice = _props.PdfHtml && _props.Medium == null;
+    }
+
+    internal static void ResetViewport()
+    {
+        CssValues.ViewportWidth = CssValues.ViewportHeight = 0;
+        CssParser.MediaWidth = CssParser.MediaHeight = 0;
+        CssParser.MediaITextDevice = false;
     }
 
     // ===================================================================== resources
@@ -348,6 +375,7 @@ internal sealed class HtmlBuilder
         _resolver = new StyleResolver(_sheets, _props.PdfHtml);
         ApplyPageRules();
         ApplyPageBox();
+        SetViewport(PageSize, MarginTop, MarginRight, MarginBottom, MarginLeft);
         if (_props.PdfHtml) UnwrapUnknownElements(root);
     }
 
@@ -1751,7 +1779,7 @@ internal sealed class HtmlBuilder
         if (!image && !table && st.Get("width") is { } wv && wv != "auto" && !isBody)
         {
             if (st.Percent("width") is float pct) el.SetWidth(UnitValue.CreatePercentValue(pct));
-            else if (st.Length("width") is float w)
+            else if (st.Length("width", avail) is float w)
             {
                 if ((st.Get("box-sizing") ?? "content-box") != "border-box")
                     w += P("left") + P("right") + (BorderOf(st, "left")?.GetWidth() ?? 0) + (BorderOf(st, "right")?.GetWidth() ?? 0);

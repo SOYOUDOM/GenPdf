@@ -930,6 +930,36 @@ Test("iText compatibility: IsOpenedWithFullPermission, SetCloseStream, HtmlConve
     Assert(Text(fromStream.ToArray()).Contains("stream"), Text(fromStream.ToArray()));
 });
 
+// ---- modern CSS (features beyond pdfHTML 5) ----------------------------------------------------------------------
+Test("HTML: calc(), min(), max(), clamp() and viewport units", () =>
+{
+    // Chrome mode: the page area starts at 37px (27.75pt), body margin 8px; body content 704px = 528pt wide (A4)
+    var b = Html("<body style='font:10pt Helvetica'><p style='margin:0;margin-left:calc(10pt + 2em)'>CALC</p>" +
+                 "<p style='margin:0;margin-left:calc(50% - 100pt)'>MIXED</p><p style='margin:0;margin-left:max(10pt, 20pt)'>MAXF</p>" +
+                 "<p style='margin:0;margin-left:clamp(5pt, 100pt, 40pt)'>CLAMP</p><p style='margin:0;margin-left:10vw'>VW</p>" +
+                 "<p style='margin:0;margin-left:calc((100% - 28pt) / 2 * 1)'>NESTED</p></body>");
+    float x0 = 33.75f;
+    Assert(Math.Abs(TextAt(b, "CALC").X - (x0 + 30)) < 0.05, "calc: " + TextAt(b, "CALC").X);
+    Assert(Math.Abs(TextAt(b, "MIXED").X - (x0 + 164)) < 0.05, "mixed: " + TextAt(b, "MIXED").X);
+    Assert(Math.Abs(TextAt(b, "MAXF").X - (x0 + 20)) < 0.05, "max: " + TextAt(b, "MAXF").X);
+    Assert(Math.Abs(TextAt(b, "CLAMP").X - (x0 + 40)) < 0.05, "clamp: " + TextAt(b, "CLAMP").X);
+    Assert(Math.Abs(TextAt(b, "VW").X - (x0 + 54)) < 0.05, "vw (page area 540pt): " + TextAt(b, "VW").X);
+    Assert(Math.Abs(TextAt(b, "NESTED").X - (x0 + 250)) < 0.05, "nested: " + TextAt(b, "NESTED").X);
+});
+
+Test("HTML: @media queries (Chrome: print + page area width; pdfHTML: its default device)", () =>
+{
+    const string html = "<style>p{font:12pt Helvetica;margin:0} @media screen{.a{margin-left:50pt}} @media print{.b{margin-left:50pt}}" +
+        "@media (min-width:100px){.c{margin-left:50pt}} @media (max-width:100px){.d{margin-left:50pt}} @media (orientation:portrait){.f{margin-left:50pt}}" +
+        "@media print and (max-width: 500px){.g{margin-left:50pt}}</style><p class=a>AAA</p><p class=b>BBB</p><p class=c>CCC</p><p class=d>DDD</p><p class=f>FFF</p><p class=g>GGG</p>";
+    var c = Html(html);
+    bool Moved(byte[] pdf, string t, float x0) => TextAt(pdf, t).X > x0 + 40;
+    Assert(!Moved(c, "AAA", 33.75f) && Moved(c, "BBB", 33.75f) && Moved(c, "CCC", 33.75f) && !Moved(c, "DDD", 33.75f) && Moved(c, "FFF", 33.75f) && !Moved(c, "GGG", 33.75f), "Chrome");
+    // real pdfHTML 5.0.2: type "all" device with width 0 – neither screen nor print, max-width matches, orientation not
+    var p = Html(html, PdfHtmlProps());
+    Assert(!Moved(p, "AAA", 36) && !Moved(p, "BBB", 36) && !Moved(p, "CCC", 36) && Moved(p, "DDD", 36) && !Moved(p, "FFF", 36), "pdfHTML");
+});
+
 Test("HtmlConverter defaults to pdfHTML mode (code written for iText pdfHTML needs no changes)", () =>
 {
     float FirstX(AIAPdfEngine.Html.ConverterProperties? props)

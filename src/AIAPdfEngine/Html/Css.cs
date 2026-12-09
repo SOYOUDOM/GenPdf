@@ -53,10 +53,96 @@ public static class CssParser
     internal static bool MediaMatches(string? query, string medium)
     {
         var media = (query ?? "").Trim().ToLowerInvariant();
-        if (media.Length == 0 || media.Contains("all")) return true;
-        if (media.Contains(medium)) return !media.Contains("not " + medium);
-        // queries without a media type ("(min-width: ...)") apply; other types (screen / print / speech) do not
-        return !media.Contains("screen") && !media.Contains("print") && !media.Contains("speech");
+        if (media.Length == 0) return true;
+        foreach (var q0 in SplitTopLevel(media, ','))
+        {
+            var q = q0.Trim();
+            bool not = false;
+            if (q.StartsWith("not ")) { not = true; q = q[4..].Trim(); }
+            else if (q.StartsWith("only ")) q = q[5..].Trim();
+            bool ok = true;
+            foreach (var part in Regex.Split(q, @"\s+and\s+"))
+            {
+                var t = part.Trim();
+                if (t.Length == 0) continue;
+                if (t.StartsWith("(")) ok &= MediaFeature(t.Trim('(', ')').Trim());
+                else ok &= t == "all" || t == medium;
+            }
+            if (ok != not) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Size of the media query viewport in points (HTML conversion: page area or page); 0 = unknown.</summary>
+    [ThreadStatic] internal static float MediaWidth, MediaHeight;
+
+    /// <summary>A media feature such as <c>min-width: 600px</c>, evaluated against <see cref="MediaWidth"/> / <see cref="MediaHeight"/>.</summary>
+    /// <summary>
+    /// pdfHTML's default media device (MediaDeviceDescription.createDefault): type "all", width, height, colour bits and
+    /// resolution 0, no orientation. Media features are compared with those values exactly like iText does.
+    /// </summary>
+    [ThreadStatic] internal static bool MediaITextDevice;
+
+    private static bool MediaFeature(string f)
+    {
+        int colon = f.IndexOf(':');
+        string name = (colon < 0 ? f : f[..colon]).Trim(), value = colon < 0 ? "" : f[(colon + 1)..].Trim();
+        if (MediaITextDevice) return ITextMediaFeature(name, value);
+        float Len() => CssValues.Length(value, 16 * CssValues.PxToPt, 16 * CssValues.PxToPt, out _) ?? float.NaN;
+        bool known = MediaWidth > 0;
+        switch (name)
+        {
+            case "min-width": return !known || MediaWidth >= Len() - 0.01f;
+            case "max-width": return !known || MediaWidth <= Len() + 0.01f;
+            case "width": return !known || Math.Abs(MediaWidth - Len()) < 0.01f;
+            case "min-height": return !known || MediaHeight >= Len() - 0.01f;
+            case "max-height": return !known || MediaHeight <= Len() + 0.01f;
+            case "height": return !known || Math.Abs(MediaHeight - Len()) < 0.01f;
+            case "orientation": return !known || (value == "portrait") == (MediaHeight >= MediaWidth);
+            case "min-aspect-ratio": case "max-aspect-ratio": case "aspect-ratio":
+            {
+                var m = Regex.Match(value, @"^(\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?))?$");
+                if (!known || !m.Success) return true;
+                float ratio = float.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) / (m.Groups[2].Success ? float.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 1);
+                float have = MediaWidth / MediaHeight;
+                return name.StartsWith("min") ? have >= ratio - 0.0001f : name.StartsWith("max") ? have <= ratio + 0.0001f : Math.Abs(have - ratio) < 0.0001f;
+            }
+            case "color": case "min-color": case "grid": return name != "grid" || value == "0";
+            case "monochrome": return value == "0";
+            case "prefers-color-scheme": return value != "dark";
+            case "prefers-reduced-motion": return value == "no-preference" || value.Length == 0;
+            case "hover": case "any-hover": return value == "none";
+            case "pointer": case "any-pointer": return value == "none";
+            case "min-resolution": case "max-resolution": case "resolution": case "-webkit-min-device-pixel-ratio":
+            case "min-device-pixel-ratio": case "-webkit-max-device-pixel-ratio": return true;
+            default: return false;
+        }
+    }
+
+    private static bool ITextMediaFeature(string name, string value)
+    {
+        bool min = name.StartsWith("min-"), max = name.StartsWith("max-");
+        if (min || max) name = name[4..];
+        float? Num()
+        {
+            var l = CssValues.Length(value, 12, 12, out _);
+            return l ?? (float.TryParse(value.Replace("dpi", "").Replace("dppx", "").Replace("dpcm", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : null);
+        }
+        switch (name)
+        {
+            // every device value is 0
+            case "color": case "color-index": case "monochrome":
+            case "width": case "height": case "resolution":
+            {
+                var v = Num();
+                if (min) return v != null && 0 >= v;
+                if (max) return v != null && 0 <= v;
+                return name is "color" or "color-index" or "monochrome" && v != null && v == 0;
+            }
+            case "aspect-ratio": return Regex.IsMatch(value, @"^\d+\s*/\s*\d+$");
+            case "grid": return value == "0";
+            default: return false;
+        }
     }
 
     /// <summary>
@@ -428,14 +514,36 @@ public static class CssValues
 {
     public const float PxToPt = 0.75f;
 
+    /// <summary>
+    /// Size of the viewport in points for vw / vh units (HTML conversion: the page area); 0 = unknown (vw is then a
+    /// percentage of the containing block, vh unresolved).
+    /// </summary>
+    [ThreadStatic] internal static float ViewportWidth, ViewportHeight;
+
     /// <summary>Parses a length into points. % values return NaN and set <paramref name="percent"/>.</summary>
-    public static float? Length(string? v, float fontSize, float rootFontSize, out float? percent)
+    public static float? Length(string? v, float fontSize, float rootFontSize, out float? percent) =>
+        Length(v, fontSize, rootFontSize, null, out percent);
+
+    /// <summary>
+    /// Like <see cref="Length(string?, float, float, out float?)"/>; a calc() / min() / max() / clamp() expression that
+    /// mixes lengths and percentages is resolved against <paramref name="percentBase"/> (null: unresolved).
+    /// </summary>
+    internal static float? Length(string? v, float fontSize, float rootFontSize, float? percentBase, out float? percent)
     {
         percent = null;
         if (string.IsNullOrWhiteSpace(v)) return null;
         v = v!.Trim().ToLowerInvariant();
         if (v == "0") return 0;
-        var m = Regex.Match(v, @"^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%|vw|vh)?$");
+        if (CssMath.IsMath(v))
+        {
+            var r = CssMath.Evaluate(v, fontSize, rootFontSize, percentBase);
+            if (r == null) return null;
+            var (pt, pc) = r.Value;
+            if (pc == 0) return pt;
+            if (pt == 0 && percentBase == null) { percent = pc; return null; }
+            return percentBase is float pb ? pt + pc / 100f * pb : null;
+        }
+        var m = Regex.Match(v, @"^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%|vw|vh|vmin|vmax)?$");
         if (!m.Success)
         {
             return v switch
@@ -459,8 +567,10 @@ public static class CssValues
             case "rem": return n * rootFontSize;
             case "ex": case "ch": return n * fontSize * 0.5f;
             case "%": percent = n; return null;
-            case "vw": percent = n; return null;
-            case "vh": return null;
+            case "vw": if (ViewportWidth > 0) return n / 100f * ViewportWidth; percent = n; return null;
+            case "vh": return ViewportHeight > 0 ? n / 100f * ViewportHeight : null;
+            case "vmin": return ViewportWidth > 0 ? n / 100f * Math.Min(ViewportWidth, ViewportHeight) : null;
+            case "vmax": return ViewportWidth > 0 ? n / 100f * Math.Max(ViewportWidth, ViewportHeight) : null;
         }
         return null;
     }
@@ -527,4 +637,155 @@ public static class CssValues
 
     /// <summary>Splits a value into space separated tokens, keeping functions and quoted strings together.</summary>
     public static List<string> Tokens(string v) => CssParser.SplitTopLevel(v.Replace('\t', ' '), ' ').Select(t => t.Trim()).Where(t => t.Length > 0).ToList();
+}
+
+/// <summary>
+/// CSS math functions (calc, min, max, clamp) as linear combinations of points and percentages:
+/// <c>calc(100% - 2em)</c> = (-2em in points, 100). Multiplication and division need a plain number on one side.
+/// </summary>
+internal static class CssMath
+{
+    internal static bool IsMath(string v) =>
+        v.StartsWith("calc(") || v.StartsWith("min(") || v.StartsWith("max(") || v.StartsWith("clamp(") || v.StartsWith("-webkit-calc(");
+
+    private struct Val
+    {
+        public float Pt, Pct, Num;
+        public bool IsNum;
+        public static Val Number(float n) => new() { Num = n, IsNum = true };
+    }
+
+    /// <summary>(points, percent) or null when the expression is invalid (or min/max/clamp mix units without a base).</summary>
+    internal static (float pt, float pct)? Evaluate(string v, float fontSize, float rootFontSize, float? percentBase)
+    {
+        try
+        {
+            int i = 0;
+            var r = Expr(v.Replace("-webkit-calc(", "calc("), ref i, fontSize, rootFontSize, percentBase);
+            if (r == null) return null;
+            var x = r.Value;
+            if (x.IsNum) return x.Num == 0 ? (0f, 0f) : null; // a bare number is no length (except 0)
+            return (x.Pt, x.Pct);
+        }
+        catch (FormatException) { return null; }
+        catch (OverflowException) { return null; }
+    }
+
+    private static void Ws(string s, ref int i) { while (i < s.Length && char.IsWhiteSpace(s[i])) i++; }
+
+    private static Val? Expr(string s, ref int i, float fs, float rfs, float? pb)
+    {
+        var a = Term(s, ref i, fs, rfs, pb);
+        if (a == null) return null;
+        while (true)
+        {
+            Ws(s, ref i);
+            if (i >= s.Length || s[i] is not ('+' or '-')) return a;
+            char op = s[i++];
+            var b = Term(s, ref i, fs, rfs, pb);
+            if (b == null) return null;
+            float k = op == '+' ? 1 : -1;
+            var x = a.Value; var y = b.Value;
+            if (x.IsNum && y.IsNum) a = Val.Number(x.Num + k * y.Num);
+            else if (x.IsNum || y.IsNum)
+            {
+                // 0 + length is accepted by browsers only as a length; a non-zero number with a length is invalid
+                if ((x.IsNum ? x.Num : y.Num) != 0) return null;
+                a = x.IsNum ? new Val { Pt = k * y.Pt, Pct = k * y.Pct } : x;
+            }
+            else a = new Val { Pt = x.Pt + k * y.Pt, Pct = x.Pct + k * y.Pct };
+        }
+    }
+
+    private static Val? Term(string s, ref int i, float fs, float rfs, float? pb)
+    {
+        var a = Factor(s, ref i, fs, rfs, pb);
+        if (a == null) return null;
+        while (true)
+        {
+            Ws(s, ref i);
+            if (i >= s.Length || s[i] is not ('*' or '/')) return a;
+            char op = s[i++];
+            var b = Factor(s, ref i, fs, rfs, pb);
+            if (b == null) return null;
+            var x = a.Value; var y = b.Value;
+            if (op == '*')
+            {
+                if (x.IsNum && y.IsNum) a = Val.Number(x.Num * y.Num);
+                else if (x.IsNum) a = new Val { Pt = y.Pt * x.Num, Pct = y.Pct * x.Num };
+                else if (y.IsNum) a = new Val { Pt = x.Pt * y.Num, Pct = x.Pct * y.Num };
+                else return null;
+            }
+            else
+            {
+                if (!y.IsNum || y.Num == 0) return null;
+                a = x.IsNum ? Val.Number(x.Num / y.Num) : new Val { Pt = x.Pt / y.Num, Pct = x.Pct / y.Num };
+            }
+        }
+    }
+
+    private static Val? Factor(string s, ref int i, float fs, float rfs, float? pb)
+    {
+        Ws(s, ref i);
+        if (i >= s.Length) return null;
+        if (s[i] == '(')
+        {
+            i++;
+            var r = Expr(s, ref i, fs, rfs, pb);
+            Ws(s, ref i);
+            if (i >= s.Length || s[i] != ')') return null;
+            i++;
+            return r;
+        }
+        // function call
+        var fm = Regex.Match(s.Substring(i), @"^(calc|min|max|clamp)\(");
+        if (fm.Success)
+        {
+            string fn = fm.Groups[1].Value;
+            i += fm.Length;
+            var args = new List<Val>();
+            while (true)
+            {
+                var a = Expr(s, ref i, fs, rfs, pb);
+                if (a == null) return null;
+                args.Add(a.Value);
+                Ws(s, ref i);
+                if (i < s.Length && s[i] == ',') { i++; continue; }
+                if (i < s.Length && s[i] == ')') { i++; break; }
+                return null;
+            }
+            if (fn == "calc") return args.Count == 1 ? args[0] : null;
+            if (fn == "clamp" && args.Count != 3) return null;
+            // compare: all numbers, or lengths resolved against the percentage base
+            bool nums = args.All(a => a.IsNum);
+            if (!nums && args.Any(a => a.IsNum && a.Num != 0)) return null;
+            float Resolve(Val a)
+            {
+                if (a.IsNum) return a.Num;
+                return a.Pt + (a.Pct != 0 ? (pb ?? float.NaN) * a.Pct / 100f : 0);
+            }
+            var vals = args.Select(Resolve).ToList();
+            if (vals.Any(float.IsNaN))
+            {
+                // percentages without a base: only resolvable when every argument is a pure percentage
+                if (!args.All(a => !a.IsNum && a.Pt == 0)) return null;
+                var pcts = args.Select(a => a.Pct).ToList();
+                float pr = fn == "min" ? pcts.Min() : fn == "max" ? pcts.Max() : Math.Max(pcts[0], Math.Min(pcts[1], pcts[2]));
+                return new Val { Pct = pr };
+            }
+            float r2 = fn == "min" ? vals.Min() : fn == "max" ? vals.Max() : Math.Max(vals[0], Math.Min(vals[1], vals[2]));
+            return nums ? Val.Number(r2) : new Val { Pt = r2 };
+        }
+        var m = Regex.Match(s.Substring(i), @"^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q|em|rem|ex|ch|%|vw|vh|vmin|vmax)?");
+        if (!m.Success) return null;
+        i += m.Length;
+        float n = float.Parse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture);
+        string unit = m.Groups[2].Value;
+        if (unit.Length == 0) return Val.Number(n);
+        if (unit == "%") return new Val { Pct = n };
+        var len = CssValues.Length(m.Value, fs, rfs, out var pct);
+        if (len != null) return new Val { Pt = len.Value };
+        if (pct != null) return new Val { Pct = pct.Value };
+        return null;
+    }
 }
