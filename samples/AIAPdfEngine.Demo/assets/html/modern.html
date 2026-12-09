@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Life Insurance Application</title>
+<style>
+  @page { size: A4; margin: 14mm 14mm 16mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Arial; color: #777 } }
+  :root { --brand: #1f5fa8; --soft: #eef4fb; --gap: 10px }
+  body { font: 10pt/1.4 Arial, sans-serif; color: #222; margin: 0 }
+  header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid var(--brand); padding-bottom: 6px }
+  header .title { font-size: 18pt; font-weight: bold; color: var(--brand) }
+  header .ref { text-align: right; font-size: 8.5pt; color: #555 }
+  .badge { position: absolute; top: -4px; right: calc(50% - 60px); background: #e8a33d; color: white; font-size: 8pt;
+           padding: 2px 8px; border-radius: 9px; transform: rotate(-4deg) }
+  .wrap { position: relative }
+  h2 { font-size: 11pt; color: var(--brand); margin: 14px 0 6px; counter-increment: section }
+  h2::before { content: counter(section) ". "; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--gap) }
+  .card { background: var(--soft); border-radius: 6px; padding: 8px 10px; box-shadow: 0 1px 3px rgba(0,0,0,.25) }
+  .card b { display: block; font-size: 13pt; color: var(--brand) }
+  .card small { color: #666 }
+  .chart { float: right; width: 210px; margin: 0 0 6px 12px }
+  .note::before { content: "\2139  "; color: var(--brand); font-weight: bold }
+  .terms { columns: 2; column-gap: 18px; column-rule: 1px solid #ccc; font-size: 8.5pt; text-align: justify }
+  .terms p { margin: 0 0 5px }
+  form .row { display: flex; gap: 12px; margin: 5px 0; align-items: baseline }
+  form label { width: 110px; color: #444 }
+  form input[type=text], form input[type=email], form input[type=date] { flex: 1 }
+  .sign { display: flex; justify-content: space-between; margin-top: 18px }
+  .sign div { width: 45%; border-top: 1px solid #555; padding-top: 3px; font-size: 8.5pt; color: #555 }
+  .km { font-family: Battambang, Hanuman, sans-serif }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">Life Insurance Application</div>
+    <div class="ref">Application no. <b>LA-2026-004217</b><br>Date: 09/12/2026</div>
+  </header>
+  <span class="badge">Draft</span>
+</div>
+
+<h2>Plan summary</h2>
+<div class="cards">
+  <div class="card"><small>Sum assured</small><b>USD 50,000</b></div>
+  <div class="card"><small>Annual premium</small><b>USD 1,240</b></div>
+  <div class="card"><small>Policy term</small><b>20 years</b></div>
+</div>
+
+<h2>Projected cash value</h2>
+<svg class="chart" viewBox="0 0 210 120" width="210" height="120">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f5fa8"/><stop offset="1" stop-color="#7fb0e6"/></linearGradient></defs>
+  <line x1="20" y1="100" x2="205" y2="100" stroke="#999"/>
+  <g fill="url(#g)">
+    <rect x="28" y="82" width="22" height="18"/><rect x="64" y="66" width="22" height="34"/>
+    <rect x="100" y="48" width="22" height="52"/><rect x="136" y="30" width="22" height="70"/><rect x="172" y="12" width="22" height="88"/>
+  </g>
+  <polyline points="39,80 75,64 111,46 147,28 183,10" fill="none" stroke="#e8a33d" stroke-width="2"/>
+  <g font-size="8" fill="#555" text-anchor="middle"><text x="39" y="112">Y4</text><text x="75" y="112">Y8</text><text x="111" y="112">Y12</text><text x="147" y="112">Y16</text><text x="183" y="112">Y20</text></g>
+</svg>
+<p>The chart shows the projected cash value of the policy at the end of every fourth policy year, assuming all
+premiums are paid on time. Values are illustrations only and are not guaranteed; the actual cash value depends on the
+declared bonus rates of each year. The text of this paragraph wraps around the chart, which floats to the right.</p>
+<p class="note">Premiums can be paid annually, semi-annually or monthly. A grace period of 30 days applies to every premium.</p>
+<p class="km">ការធានារ៉ាប់រងអាយុជីវិតនេះ ផ្ដល់ការការពារហិរញ្ញវត្ថុដល់គ្រួសាររបស់អ្នក។</p>
+
+<h2>Applicant</h2>
+<form>
+  <div class="row"><label>Full name</label><input type="text" name="fullName" value="Sok Dara"></div>
+  <div class="row"><label>Email</label><input type="email" name="email" placeholder="name@example.com"></div>
+  <div class="row"><label>Date of birth</label><input type="date" name="dob" value="1990-04-17"></div>
+  <div class="row"><label>Gender</label>
+    <span><input type="radio" name="gender" value="female" checked> Female <input type="radio" name="gender" value="male"> Male</span></div>
+  <div class="row"><label>Payment</label>
+    <select name="payment"><option>Annual</option><option selected>Monthly</option><option>Semi-annual</option></select></div>
+  <div class="row"><label>Smoker</label><span><input type="checkbox" name="smoker"> I smoke or used tobacco in the last 12 months</span></div>
+  <div class="row"><label>Remarks</label><textarea name="remarks" rows="2" cols="60"></textarea></div>
+</form>
+
+<h2>Declarations</h2>
+<div class="terms">
+  <p>I declare that the information given in this application is true and complete. I understand that any false statement
+  or failure to disclose a material fact may make the policy void.</p>
+  <p>I authorise the company to obtain medical and other information about me from any doctor, hospital or insurer for the
+  purpose of assessing this application and any claim under the policy.</p>
+  <p>The policy starts only when the company has accepted this application in writing and the first premium has been paid.
+  The company may decline the application without giving a reason.</p>
+  <p>I may cancel the policy within 21 days after receiving it and will receive a refund of the premium paid, less the cost
+  of any medical examination.</p>
+</div>
+
+<div class="sign"><div>Signature of applicant</div><div>Signature of agent</div></div>
+</body>
+</html>

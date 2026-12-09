@@ -27,11 +27,11 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
 ## Commands
 ```bash
 dotnet build                                                     # whole solution
-dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 17 samples -> ./output/*.pdf
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output            # 18 samples -> ./output/*.pdf
 dotnet run --project samples/AIAPdfEngine.Demo -- ./output 13_HtmlShowcase   # run selected samples by name
 dotnet run --project tests/AIAPdfEngine.Tests                         # self-checking tests (expect "N passed, 0 failed")
 dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
-dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
+dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink] [--acroform] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
@@ -53,7 +53,8 @@ no test framework package. Add new tests there.
 | `Layout` | `Document`, `Canvas`, elements (`Elements.cs`), properties, borders, `Renderer/LayoutEngine.cs` + `Renderer/LayoutModel.cs` |
 | `Forms` | AcroForm create/fill/flatten with generated appearances |
 | `Barcodes` | QR (v1–40), Code128, EAN-13 |
-| `Html` | `HtmlParser` (tolerant DOM), `Css.cs` (parser, selectors, values), `StyleResolver` (cascade, UA sheet, shorthands, var()), `FontProvider`, `HtmlConverter` (+ internal `HtmlBuilder`) |
+| `Html` | `HtmlParser` (tolerant DOM), `Css.cs` (parser, selectors, values), `StyleResolver` (cascade, UA sheet, shorthands, var()), `FontProvider`, `HtmlConverter` (+ internal partial `HtmlBuilder`; `FormControls.cs`: controls, AcroForm fields, canvas/iframe/video) |
+| `Svg` | `SvgRenderer` (internal: SVG → `PdfFormXObject`, deferred drawing), public `Svg.Converter.SvgConverter` (iText-like) |
 
 ## Architecture notes (read before editing)
 - **Writer**: objects are numbered at write time by walking from the catalog/info/encrypt dicts; anything reachable and
@@ -101,7 +102,17 @@ no test framework package. Add new tests there.
   opportunity that is never drawn. Font fallback: `SetFontFallback(...)` (inherited).
 - **HTML**: parse → cascade per node (`StyleResolver.Compute`, var() substituted before shorthand expansion) →
   `HtmlBuilder.Blocks()` groups inline runs into anonymous `Paragraph`s, blocks become `Div/Paragraph/List/Table/Image/LineSeparator`.
-  Sibling + parent/first-child vertical margins collapse. Flex rows and grid columns are approximated by borderless tables.
+  Sibling + parent/first-child vertical margins collapse. Flexbox and grid are laid out natively (`Layout/Renderer/FlexGridLayout.cs`,
+  also multi-column: Blink balancing, the multicol container is a BFC); floats per block formatting context with line
+  bands; absolute/fixed boxes are resolved against their containing block, painted after in-flow content in z-index order;
+  transforms/relative offsets/clips/opacity are `LEffectStart/End` items. `calc()/min()/max()/clamp()`, vw/vh, @media
+  width queries, `::before/::after` (counters, quotes, attr()).
+  Form controls (`FormControls.cs`): boxes with Chrome's sizes over a UA sheet (`FormUserAgentCss`: Chrome's 2px inset
+  borders drawn as 1px + 1px padding), `InlineBox.Baseline` = text baseline (checkbox: border-box bottom on the baseline,
+  progress/meter −0.2em), graphics drawn in `Div.OnPlaced` (`PlacedBox`: canvas + page rect). `SetCreateAcroForm(true)`
+  adds AcroForm widgets over the padding box; the page text is drawn invisible (opacity 0) so the field shows the value.
+  Input `size` width = size × round(xAvgCharWidth) + round(bbox width) − round(avg) px (Liberation metrics for the
+  standard 14). pdfHTML mode: canvas/iframe/audio produce nothing (no tag worker), video poster / embed images are shown.
   `@page` size/margins and margin boxes (`counter(page)`, `counter(pages)`, `counter(page, khmer)`) are drawn in an END_PAGE handler.
   All registered `FontProvider` fonts are appended as fallbacks (so Khmer works even with `font-family: Arial`).
   Family matching follows CSS: font-stretch normal first (OS/2 usWidthClass: "AIA Everest" = Regular, not Condensed), then weight.
@@ -120,8 +131,7 @@ no test framework package. Add new tests there.
   invalid (negative) widths/paddings/font sizes are dropped; `th` is centred only when the inherited text-align is the
   initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
-  Remaining known differences to Chrome: Latin kerning (Chrome kerns, AIAPdfEngine does not: ~1–2px per long word),
-  `calc()`.
+  Remaining known differences to Chrome: Latin kerning (Chrome kerns, AIAPdfEngine does not: ~1–2px per long word).
 - **pdfHTML mode** (the **default** of `ConverterProperties`, so code migrating from iText needs no changes; Chrome layout =
   `SetRenderingMode(HtmlRenderingMode.Chrome)`, CLI `--chrome`, used by samples 13–15, `tools/html-compare.sh` and the
   test helper `Html()`): imitates iText
@@ -154,7 +164,11 @@ no test framework package. Add new tests there.
   Both modes: `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
   `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
   clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless
-  `box-sizing: border-box`. Not supported: WOFF/WOFF2 `@font-face` (needs Brotli; registered fonts are used instead).
+  `box-sizing: border-box`. `@font-face` takes TTF/OTF/WOFF/WOFF2 (`Kernel/Font/Woff.cs` → sfnt, glyf/loca/hmtx transforms;
+  `Brotli.cs` = own RFC 7932 decoder, dictionary + transforms from google/brotli, MIT, `Resources/brotli-LICENSE.txt`;
+  `TrueTypeFont` accepts woff data directly). pdfHTML-mode differences that stay on purpose: flex/grid are laid out like a
+  browser (pdfHTML 5 approximates), `transform-origin` ignored and `position: fixed` static (like pdfHTML), multicol
+  balanced height differs by ~3–4pt, SVG fully rendered.
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
   maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like AIAPdfEngine.
@@ -182,9 +196,9 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
 
 ## Backlog (highest value first – confirm priorities with the user)
 1. Real-world HTML templates from the user: convert, compare with Chrome, fix differences.
-2. HTML: `float` (text wrapping around images/boxes), `position: absolute` inside a page, `::before/::after` content,
-   `calc()`, flex-wrap / column flex, `<svg>` (basic shapes), WOFF/WOFF2 web fonts. (`background-image`, `inline-block`: done.)
-3. Interactive AcroForm fields from HTML `<input>/<select>` (option) and **Khmer text inside form fields** (appearances use Helvetica today).
+2. HTML: SVG `<pattern>`/`<mask>`/filters, `<marker>`; `writing-mode`; CSS `hyphens`. (float, position, ::before/::after,
+   calc(), flex/grid, multicol, svg, WOFF/WOFF2, form controls: done.)
+3. **Khmer text inside AcroForm fields** (field appearances use Helvetica today; the drawn controls already shape Khmer).
 4. Table rows taller than a page should split; `orphans/widows`.
 5. Kerning/ligatures for Latin (opt-in). (Khmer dictionary word breaking: done.)
 6. Other complex scripts on the same engine (Thai, Lao, Myanmar, Indic, Arabic + bidi).

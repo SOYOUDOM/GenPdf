@@ -935,6 +935,17 @@ Test("HTML form controls: Chrome sizes and baselines; canvas/video boxes; AcroFo
     Assert(AIAPdfEngine.Forms.PdfAcroForm.GetAcroForm(new PdfDocument(new PdfReader(new MemoryStream(flat))), false) == null, "no form by default");
 });
 
+Test("HTML: an absolutely positioned inline element is blockified; calc() offsets mix % and px", () =>
+{
+    var b = Html("<!DOCTYPE html><body style='margin:0;font:16px Helvetica'><div style='position:relative;width:400px'>Title" +
+                 "<span style='position:absolute;top:0;right:calc(50% - 60px)'>BADGE</span></div><p>Next</p></body>");
+    var badge = TextAt(b, "BADGE");
+    float badgeW = 16 * 0.75f * (0.667f + 0.667f + 0.722f + 0.778f + 0.667f);
+    // right edge at 400 - (200 - 60) = 260px from the left of the page area (37px)
+    Near((badge.X + badgeW, badge.Y), (37 + 260) * 0.75f, TextAt(b, "Title").Y, "badge position");
+    Assert(TextAt(b, "Next").Y > TextAt(b, "Title").Y - 30, "the badge takes no space in the flow");
+});
+
 Test("Brotli decoder (RFC 7932) == .NET BrotliEncoder at all qualities and window sizes", () =>
 {
     var inputs = new List<byte[]>

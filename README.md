@@ -52,7 +52,7 @@ AIAPdfEngine.sln
 
 ```bash
 dotnet build
-dotnet run --project samples/AIAPdfEngine.Demo -- ./output          # writes 01_HelloWorld.pdf ... 17_SecurityScan.pdf
+dotnet run --project samples/AIAPdfEngine.Demo -- ./output          # writes 01_HelloWorld.pdf ... 18_HtmlModernLayout.pdf
 dotnet run --project tests/AIAPdfEngine.Tests                       # round-trip tests
 dotnet run --project tests/AIAPdfEngine.Tests -- C:\some\pdfs [pwd] # also reads/extracts/copies every PDF in a folder
 ```
@@ -100,7 +100,8 @@ The library has no package references. The only package the build restores is Mi
 | | `SetFixedPosition`, `ShowTextAligned` (with rotation), layout `Canvas` | ✅ |
 | | Named destinations, internal links, bookmarks (outline tree) | ✅ |
 | | Khmer line breaking | ✅ between dictionary words like Chrome/iText (ICU algorithm + word list, default), between syllables, or only at spaces / U+200B |
-| | Hyphenation, floats, flex/grid, columns, `Style` inheritance | ❌ / ❌ / ❌ / ❌ / ✅ `Style` |
+| | Floats, flexbox, grid, multi-column, absolute/fixed positioning, transforms (HTML and layout API), `Style` inheritance | ✅ |
+| | Hyphenation | ❌ |
 | | Right-to-left / bidi text | ❌ |
 | **Annotations** | Link, text (sticky note), free text, square/circle, highlight/underline/strike-out | ✅ |
 | | File attachments, ink, stamps, multimedia | ❌ |
@@ -118,7 +119,9 @@ The library has no package references. The only package the build restores is Mi
 | **Standards** | Tagged PDF / PDF/UA, PDF/A, XMP metadata | ❌ |
 | **Forms** | Khmer text inside form fields | ❌ field appearances use Helvetica |
 | **HTML** | HTML + CSS → PDF (`HtmlConverter`, like pdfHTML) | ✅ document subset, see below |
-| **Add-ons** | SVG, redaction (pdfSweep), OCR | ❌ |
+| **SVG** | Inline `<svg>`, SVG files in `<img>`, `SvgConverter` (shapes, paths, text, gradients, clip paths, `use`) | ✅ vector output |
+| **Fonts** | TTF, OTF, TTC, WOFF, WOFF2 (own Brotli decoder) | ✅ |
+| **Add-ons** | Redaction (pdfSweep), OCR | ❌ |
 
 ## HTML to PDF
 
@@ -160,12 +163,13 @@ sealed class CdnRetriever : IResourceRetriever
 }
 ```
 
-**Chrome or pdfHTML layout.** By default the converter imitates Chrome's "Print to PDF" (print media, 1cm margins,
-shrink-to-fit). If you are replacing iText pdfHTML in an existing application, switch to its layout rules so the pages come
-out the same as before (screen media, 36pt margins, no shrink-to-fit, unknown tags such as `<page>` ignored, iText line heights):
+**pdfHTML or Chrome layout.** By default the converter follows iText pdfHTML's layout rules, so an application that used
+pdfHTML gets the same pages without code changes (screen media, 36pt margins, no shrink-to-fit, unknown tags such as `<page>`
+ignored, iText line heights and table widths). For HTML designed in a browser, imitate Chrome's "Print to PDF" instead
+(print media, 1cm margins, shrink-to-fit):
 
 ```csharp
-var props = new ConverterProperties().SetRenderingMode(HtmlRenderingMode.PdfHtml);   // CLI: HtmlToPdf in.html out.pdf --pdfhtml
+var props = new ConverterProperties().SetRenderingMode(HtmlRenderingMode.Chrome);   // CLI: HtmlToPdf in.html out.pdf --chrome
 ```
 
 The output is a normal AIAPdfEngine document, so merging (`PdfMerger`), stamping, encryption and text extraction all work with it. Fonts load from `@font-face { src: url(...) }` or from the `FontProvider`. Every registered font is also used as an automatic fallback, so Khmer text renders even when the CSS says `font-family: Arial`.
@@ -177,10 +181,12 @@ The output is a normal AIAPdfEngine document, so merging (`PdfMerger`), stamping
   * `a` (URL, `mailto:`, `#anchor` links to `id`s), `br`, `wbr`, `blockquote`, `hr`
 * Lists: `ul/ol/li` (nested, `start`, `type`), `dl/dt/dd`
 * Tables: `table/thead/tbody/tfoot/tr/th/td`, `caption`, `col`, `colspan`/`rowspan`. Header and footer rows repeat on every page.
-* Images: `img` from a file in an allowed folder, a `data:` URI or your own `IResourceRetriever` (e.g. http(s)); PNG, JPEG and BMP.
+* Images: `img` from a file in an allowed folder, a `data:` URI or your own `IResourceRetriever` (e.g. http(s)); PNG, JPEG, BMP and SVG.
+* SVG: inline `<svg>` and SVG files are drawn as vectors (shapes, paths, text, gradients, clip paths, `use`/`symbol`, CSS styles).
 * Sectioning elements: `section`, `article`, `header`, `footer`, `main`, `nav`, `aside`, `figure`, `figcaption`, `address`
 * Head and document info: `<style>`, `<link rel=stylesheet>`, `@import`, `<title>`, `<meta>`
-* Form controls: `input/select/textarea/button` are drawn as static content, not interactive fields.
+* Form controls: `input` (text-like types, checkbox, radio, buttons, date, color, range), `select`, `textarea`, `button`, `progress`, `meter` are drawn like Chrome prints them. `ConverterProperties.SetCreateAcroForm(true)` (CLI `--acroform`) turns them into fillable PDF form fields.
+* Media: `video` shows its `poster`, `object`/`embed` show image or SVG data. In Chrome mode `canvas` and `iframe` keep their empty box (pdfHTML prints nothing for them).
 * Legacy attributes: `align`, `valign`, `bgcolor`, `width`, `height`, `border`, `cellpadding`, `<font>`
 
 **Supported CSS**
@@ -192,14 +198,19 @@ The output is a normal AIAPdfEngine document, so merging (`PdfMerger`), stamping
 * Box model: `margin`/`padding`/`border` (all forms, solid/dashed/dotted/double/inset/outset), `border-radius`, `background(-color)` with `rgba()` transparency, `width`/`max-width`/`height`/`min-height`, `box-sizing`, `margin: 0 auto` centring. Vertical margins collapse.
 * Text: `color`, `font` / `font-family` stacks, `font-size` (px, pt, em, rem, %, keywords), `font-weight`, `font-style`, `line-height`, `text-align` (incl. `justify`), `text-indent`, `text-decoration`, `text-transform`, `letter-spacing`, `word-spacing`, `white-space`, `vertical-align`
 * Lists and tables: `list-style(-type)`, `border-collapse`
-* Display: `display: none/block/inline/table…`, `visibility`, `opacity`
+* Display: `display: none/block/inline/inline-block/flow-root/table…`, `visibility`, `opacity`
+* Positioning and effects: `float` + `clear` (text wraps around floats), `position: relative/absolute/fixed` with offsets and `z-index`, `transform`, `overflow: hidden`, `box-shadow`, `background-image` (size, repeat, position)
+* Generated content: `::before/::after` with `content` strings, `attr()`, `counter()`/`counters()`, quotes
 * Pagination: `page-break-*` / `break-*`
 * Custom properties: `var(--x, fallback)`
 * Paged media: `@page { size; margin }`, margin boxes (`@top-left/center/right`, `@bottom-…`) with `content: "Page " counter(page) " of " counter(pages)`, `counter(page, khmer)` for Khmer numerals, and `@page :first`
-* Other at-rules: `@media print`/`all`, `@font-face`
-* Flex and grid: `display: flex` (row) and `display: grid` with `grid-template-columns` (fr, px, %, `repeat()`) are approximated as borderless table rows. That matches how most invoice and letter headers look.
+* Values: `calc()`, `min()`, `max()`, `clamp()`, `vw/vh/vmin/vmax`
+* Other at-rules: `@media` with types and width/height/orientation queries, `@font-face` (TTF, OTF, WOFF, WOFF2, also as `data:` URIs)
+* Flexbox: row/column (and reverse), wrap, `flex` grow/shrink/basis, `gap`, `justify-content`, `align-items/self`, `order`, auto margins
+* Grid: `grid-template-columns/rows` (px, %, fr, auto, min/max-content, `minmax()`, `repeat()` incl. `auto-fill`), line placement and spans, `grid-template-areas`, auto-placement, gaps, alignment
+* Multi-column: `columns`, `column-count/width/gap/rule/fill` (balanced like Chrome)
 
-**Not supported:** JavaScript, `position: absolute/fixed`, real floats (`float: right` only right-aligns the block), multi-line flex wrapping, `::before/::after` generated content, `calc()`, SVG, background images, CSS transforms and animations. These are the same kinds of gaps pdfHTML has: neither engine is a browser.
+**Not supported:** JavaScript (scripts are not run, so content a script would create or draw on a `canvas` is missing – the same as pdfHTML), CSS animations and transitions, `audio`, `iframe` contents, right-to-left text. Neither this engine nor pdfHTML is a browser.
 
 **Verification:** the showcase, invoice and Khmer statement samples were compared page by page with Chrome's print-to-PDF of the same HTML. Layout, fonts, colours, tables and page breaks are visually equivalent; small differences remain in exact line heights and spacing.
 

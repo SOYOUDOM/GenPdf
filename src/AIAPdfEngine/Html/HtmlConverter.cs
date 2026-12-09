@@ -891,6 +891,8 @@ internal sealed partial class HtmlBuilder
         if (n.IsText) return false;
         var d = Style(n).Display;
         if (BlockDisplays.Contains(d)) return true;
+        // CSS 2.1 9.7: an absolutely positioned box is blockified (Chrome mode; pdfHTML keeps inline elements inline)
+        if (!_props.PdfHtml && n.Tag is not ("br" or "img" or "svg") && Style(n).Get("position") is "absolute" or "fixed") return true;
         if (n.Tag == "img" || n.Tag == "br" || d == "inline-block") return false;
         // an inline element that contains blocks is laid out as a block
         return n.Children.Any(c => !c.IsText && Style(c).Display != "none" && IsBlock(c));
@@ -1062,7 +1064,7 @@ internal sealed partial class HtmlBuilder
                 var d = block.Count == 1 && block[0] is Div only ? only : block.Aggregate(new Div(), (acc, b) => acc.Add(b));
                 var abs = new AbsPosition
                 {
-                    Top = OffsetValue(st, "top"), Right = OffsetValue(st, "right"), Bottom = OffsetValue(st, "bottom"), Left = OffsetValue(st, "left"),
+                    Top = OffsetValue(st, "top"), Right = OffsetValue(st, "right", avail), Bottom = OffsetValue(st, "bottom"), Left = OffsetValue(st, "left", avail),
                     Z = int.TryParse(st.Get("z-index"), out var z) ? z : 0, PdfHtml = _props.PdfHtml
                 };
                 d.ContainingBlock = true;
@@ -1110,6 +1112,25 @@ internal sealed partial class HtmlBuilder
                 if (img == null) return null;
                 ApplyBox(img, st, avail, image: true);
                 return new List<IBlockElement> { img };
+            }
+            case "input":
+            case "select":
+            case "textarea":
+            case "button":
+            case "progress":
+            case "meter":
+                // a blockified control (display: block, a flex or grid item) is its box
+                return FormControl(n, st, avail) is { } control ? new List<IBlockElement> { control.Box } : null;
+            case "canvas":
+            case "video":
+            case "iframe":
+            case "object":
+            case "embed":
+            case "audio":
+            {
+                var rb = ReplacedBox(n, st, avail);
+                if (rb?.Image is { } rimg) { ApplyBox(rimg, st, avail, image: true); return new List<IBlockElement> { rimg }; }
+                return rb?.Box != null ? new List<IBlockElement> { rb.Box.Box } : null;
             }
         }
         if (st.Display == "table") return WithCaption(n, st, avail, Table(n, st, avail));
@@ -2305,11 +2326,14 @@ internal sealed partial class HtmlBuilder
         if (BoxShadowsOf(st) is { } shadows) el.SetBoxShadow(shadows);
     }
 
-    private static UnitValue? OffsetValue(ComputedStyle st, string side)
+    /// <param name="width">for left/right: the width calc() mixing percentages and lengths resolves against (the
+    /// parent's content width, which is the containing block of the usual absolute box inside a relative parent)</param>
+    private static UnitValue? OffsetValue(ComputedStyle st, string side, float? width = null)
     {
         var v = st.Get(side);
         if (v == null || v.Trim() == "auto") return null;
         if (st.Percent(side) is float pct) return UnitValue.CreatePercentValue(pct);
+        if (width != null && v.Contains("(") && st.Length(side, width) is float mixed) return UnitValue.CreatePointValue(mixed);
         return st.Length(side) is float l ? UnitValue.CreatePointValue(l) : null;
     }
 

@@ -19,6 +19,18 @@ public static partial class Samples
     }
 
     /// <summary>A modern invoice template: CSS variables, flex header, grid cards, @page footer.</summary>
+    /// <summary>
+    /// Modern CSS in one page: flex header, grid cards with shadows, a floating inline SVG chart, generated section numbers,
+    /// two balanced columns, a rotated badge, and a form whose controls become fillable PDF fields.
+    /// </summary>
+    public static void HtmlModernLayout(string dest)
+    {
+        var props = ChromeMode()
+            .SetCreateAcroForm(true)
+            .SetFontProvider(new DefaultFontProvider().AddDirectory(Asset("fonts")));
+        HtmlConverter.ConvertToPdf(new FileInfo(Asset("html/modern.html")), new FileInfo(dest), props);
+    }
+
     public static void HtmlInvoice(string dest) =>
         HtmlConverter.ConvertToPdf(new FileInfo(Asset("html/invoice.html")), new FileInfo(dest), ChromeMode());
 
