@@ -106,7 +106,21 @@ internal sealed class LBlockStart : LItem
     public float Total;
     public float KeepHeight = -1;
     public string? Destination;
-    public float X;
+    public float X, Width;
+    /// <summary>Called once the box is drawn (e.g. to draw a form control or add a form field).</summary>
+    public Action<PlacedBox>? Placed;
+}
+
+/// <summary>A drawn box: <see cref="Canvas"/> draws in the box's coordinates (<see cref="Local"/> = its border box);
+/// <see cref="OnPage"/> is the border box in page coordinates (its bounding box when transformed).</summary>
+internal sealed class PlacedBox
+{
+    public readonly PdfDocument Pdf;
+    public readonly PdfPage Page;
+    public readonly PdfCanvas Canvas;
+    public readonly Rectangle Local, OnPage;
+    public PlacedBox(PdfDocument pdf, PdfPage page, PdfCanvas canvas, Rectangle local, Rectangle onPage)
+    { Pdf = pdf; Page = page; Canvas = canvas; Local = local; OnPage = onPage; }
 }
 
 internal sealed class LBlockEnd : LItem
@@ -374,14 +388,17 @@ internal sealed class DrawContext
     public void AddLink(Rectangle rect, PdfAction action)
     {
         if (Page == null) return;
-        if (Matrix != AffineTransform.Identity)
-        {
-            var pts = new[] { Matrix.Transform(rect.GetX(), rect.GetY()), Matrix.Transform(rect.GetRight(), rect.GetY()),
-                Matrix.Transform(rect.GetX(), rect.GetTop()), Matrix.Transform(rect.GetRight(), rect.GetTop()) };
-            double x0 = pts.Min(p => p.x), y0 = pts.Min(p => p.y), x1 = pts.Max(p => p.x), y1 = pts.Max(p => p.y);
-            rect = new Rectangle((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0));
-        }
-        Page.AddAnnotation(new Kernel.Pdf.Annot.PdfLinkAnnotation(rect).SetAction(action));
+        Page.AddAnnotation(new Kernel.Pdf.Annot.PdfLinkAnnotation(ToPage(rect)).SetAction(action));
+    }
+
+    /// <summary>The bounding box of a rectangle of the current drawing scope in page coordinates.</summary>
+    public Rectangle ToPage(Rectangle rect)
+    {
+        if (Matrix == AffineTransform.Identity) return rect;
+        var pts = new[] { Matrix.Transform(rect.GetX(), rect.GetY()), Matrix.Transform(rect.GetRight(), rect.GetY()),
+            Matrix.Transform(rect.GetX(), rect.GetTop()), Matrix.Transform(rect.GetRight(), rect.GetTop()) };
+        double x0 = pts.Min(p => p.x), y0 = pts.Min(p => p.y), x1 = pts.Max(p => p.x), y1 = pts.Max(p => p.y);
+        return new Rectangle((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0));
     }
 
     public void AddDestination(string name, float x, float y)
@@ -558,14 +575,22 @@ internal sealed class Paginator
     private void CloseSegment(Open o, bool last)
     {
         var deco = o.Start.Deco;
-        if (deco == null || DryRun) return;
+        if (DryRun) return;
         float top = o.SegTop, bottom = Y;
-        if (!o.Eager && deco.HasBackground)
+        if (deco != null)
         {
-            var d = deco;
-            Ctx.AddUnder(o.Key, c => d.DrawBackground(c, top, bottom));
+            if (!o.Eager && deco.HasBackground)
+            {
+                var d = deco;
+                Ctx.AddUnder(o.Key, c => d.DrawBackground(c, top, bottom));
+            }
+            deco.DrawBorders(Ctx.Canvas, top, bottom, o.First, last);
         }
-        deco.DrawBorders(Ctx.Canvas, top, bottom, o.First, last);
+        if (last && o.Start.Placed != null && Ctx.Page != null)
+        {
+            var local = new Rectangle(o.Start.X, bottom, o.Start.Width, top - bottom);
+            o.Start.Placed(new PlacedBox(Ctx.Pdf, Ctx.Page, Ctx.Canvas, local, Ctx.ToPage(local)));
+        }
     }
 
     public void Break(PageSize? size, bool toLast)

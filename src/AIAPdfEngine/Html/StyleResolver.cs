@@ -145,6 +145,7 @@ a:link, a[href] { color: blue }
     {
         _pdfHtml = pdfHtml;
         foreach (var r in CssParser.Parse(UserAgentCss).Rules) _rules.Add((r, 0));
+        foreach (var r in CssParser.Parse(HtmlBuilder.FormUserAgentCss).Rules) _rules.Add((r, 0));
         if (pdfHtml) foreach (var r in CssParser.Parse(PdfHtmlUserAgentCss).Rules) _rules.Add((r, 0));
         foreach (var s in authorSheets) foreach (var r in s.Rules) _rules.Add((r, 2));
     }
@@ -252,8 +253,8 @@ a:link, a[href] { color: blue }
         }
         if (A("valign") is { } valign) yield return ("vertical-align", valign.ToLowerInvariant());
         if (A("bgcolor") is { } bg) yield return ("background-color", bg);
-        if (A("width") is { } w && n.Tag is "img" or "svg" or "table" or "td" or "th" or "col" or "hr") yield return ("width", Px(w));
-        if (A("height") is { } h && n.Tag is "img" or "svg" or "td" or "th" or "tr" or "table") yield return ("height", Px(h));
+        if (A("width") is { } w && n.Tag is "img" or "svg" or "video" or "canvas" or "iframe" or "embed" or "object" or "table" or "td" or "th" or "col" or "hr") yield return ("width", Px(w));
+        if (A("height") is { } h && n.Tag is "img" or "svg" or "video" or "canvas" or "iframe" or "embed" or "object" or "td" or "th" or "tr" or "table") yield return ("height", Px(h));
         if (n.Tag == "font")
         {
             if (A("color") is { } c) yield return ("color", c);

@@ -84,6 +84,12 @@ public class ConverterProperties
     /// Default true. pdfHTML mode never shrinks.
     /// </summary>
     public ConverterProperties SetShrinkToFit(bool shrink) { ShrinkToFit = shrink; return this; }
+    internal bool CreateAcroForm;
+    /// <summary>
+    /// true: HTML form controls (input, select, textarea, button) become interactive AcroForm fields that can be filled in
+    /// a PDF viewer (like pdfHTML's setCreateAcroForm). Default false: they are drawn like a browser prints them.
+    /// </summary>
+    public ConverterProperties SetCreateAcroForm(bool create) { CreateAcroForm = create; return this; }
     /// <summary>Extra CSS applied after the document's own styles.</summary>
     public ConverterProperties AddCss(string css) { ExtraCss = (ExtraCss ?? "") + "\n" + css; return this; }
 }
@@ -220,7 +226,7 @@ public static class HtmlConverter
     }
 }
 
-internal sealed class HtmlBuilder
+internal sealed partial class HtmlBuilder
 {
     private readonly ConverterProperties _props;
     private readonly FontProvider _fonts;
@@ -553,6 +559,8 @@ internal sealed class HtmlBuilder
         "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
         "img", "svg", "object", "input", "button", "select", "option", "optgroup", "textarea", "form", "fieldset", "legend",
         "progress", "meter", "image", "math", "::before", "::after",
+        // no pdfHTML tag workers, kept so that a video's poster and embedded images are shown (canvas / iframe stay empty)
+        "video", "embed", "canvas", "iframe", "audio",
     };
 
     /// <summary>
@@ -1391,32 +1399,32 @@ internal sealed class HtmlBuilder
                 return;
             }
             case "input":
-            {
-                var type = (n.Attr("type") ?? "text").ToLowerInvariant();
-                if (type is "hidden") return;
-                string box = type switch
-                {
-                    "checkbox" => n.Attr("checked") != null ? "[x]" : "[ ]",
-                    "radio" => n.Attr("checked") != null ? "(•)" : "( )",
-                    "submit" or "button" or "reset" => $" {n.Attr("value") ?? (type == "reset" ? "Reset" : "Submit")} ",
-                    "password" => new string('•', Math.Max(6, (n.Attr("value") ?? "").Length)),
-                    _ => $" {n.Attr("value") ?? n.Attr("placeholder") ?? ""} ".PadRight(18, ' ')
-                };
-                FormRun(ctx, box, st, type is "text" or "email" or "number" or "tel" or "date" or "password" or "search" or "url");
-                return;
-            }
             case "select":
+            case "textarea":
+            case "button":
+            case "progress":
+            case "meter":
             {
-                var opt = n.Descendants().FirstOrDefault(o => o.Tag == "option" && o.Attr("selected") != null) ?? n.Descendants().FirstOrDefault(o => o.Tag == "option");
-                FormRun(ctx, $" {opt?.InnerText.Trim() ?? ""} ▾ ", st, true);
+                if (FormControl(n, st, avail) is { } control) { ctx.P.Add(control); ctx.HasContent = true; ctx.LastSpace = false; }
                 return;
             }
-            case "textarea":
-                FormRun(ctx, n.InnerText, st, true);
+            case "canvas":
+            case "video":
+            case "audio":
+            case "iframe":
+            case "object":
+            case "embed":
+            {
+                var rb = ReplacedBox(n, st, avail);
+                if (rb?.Box != null) { ctx.P.Add(rb.Box); ctx.HasContent = true; ctx.LastSpace = false; }
+                else if (rb?.Image is { } rimg)
+                {
+                    float M(string side) => st.Length("margin-" + side, avail) ?? 0;
+                    rimg.SetMargins(M("top"), M("right"), M("bottom"), M("left"));
+                    ctx.P.Add(rimg); ctx.HasContent = true; ctx.LastSpace = false;
+                }
                 return;
-            case "button":
-                FormRun(ctx, $" {n.InnerText.Trim()} ", st, false);
-                return;
+            }
         }
         if (st.Display == "inline-block" && Block(n, st, avail) is { Count: > 0 } blocks)
         {
@@ -1428,15 +1436,6 @@ internal sealed class HtmlBuilder
             else if (va == "middle") box.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.MIDDLE);
             ctx.P.Add(box); ctx.HasContent = true; ctx.LastSpace = false;
             return;
-        }
-        switch (n.Tag)
-        {
-            case "canvas":
-            case "video":
-            case "audio":
-            case "iframe":
-            case "object":
-                return;
         }
         var saveLink = ctx.Link;
         if (n.Tag == "a" && n.Attr("href") is { } href)
@@ -1505,15 +1504,6 @@ internal sealed class HtmlBuilder
         firstText.SetProperty(Property.INLINE_START_SPACING, (firstText.GetOwnProperty(Property.INLINE_START_SPACING) as float? ?? 0) + start);
         lastText!.SetProperty(Property.INLINE_END_SPACING, (lastText.GetOwnProperty(Property.INLINE_END_SPACING) as float? ?? 0) + end);
         // white space still collapses across the box edges ("a </span> b" keeps one space, padding or not)
-    }
-
-    private void FormRun(InlineCtx ctx, string text, ComputedStyle st, bool field)
-    {
-        var run = AddRun(ctx.P, text, st, ctx.Link);
-        run.SetBackgroundColor(field ? new DeviceRgb(0xF3, 0xF3, 0xF3) : new DeviceRgb(0xE0, 0xE0, 0xE0), 1, 1, 1, 1);
-        if (field) run.SetUnderline(new DeviceRgb(0x76, 0x76, 0x76), 0.6f, 0, -2, 0);
-        ctx.HasContent = true;
-        ctx.LastSpace = false;
     }
 
     // ===================================================================== images

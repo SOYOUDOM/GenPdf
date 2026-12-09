@@ -390,7 +390,7 @@ internal static partial class LayoutEngine
         var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = bt, Bottom = bb, Left = bl, Right = br,
             Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
         var start = new LBlockStart { Deco = deco.IsEmpty ? null : deco, KeepTogether = c.Own(Property.KEEP_TOGETHER) is true,
-            Destination = c.Own(Property.DESTINATION) as string, X = boxX };
+            Destination = c.Own(Property.DESTINATION) as string, X = boxX, Width = boxW, Placed = (c.El as Div)?.OnPlaced };
         var items = new List<LItem>();
         // negative margins (CSS) and paddings (pdfHTML accepts them) pull the following content up
         if (mt != 0) items.Add(LRow.Space(mt, true));
@@ -657,6 +657,7 @@ internal static partial class LayoutEngine
                     var (mi, ma) = Intrinsic(ib.Box, cc.Child(ib.Box));
                     float w = Math.Min(Math.Max(mi, avail), ma);
                     r.Box = ib; r.BoxCtx = cc; r.ImgW = w; r.ImgH = Height(LayoutBlock(ib.Box, cc, 0, w));
+                    r.Rise -= ib.Baseline;
                     r.ImgVAlign = cc.Own(Property.VERTICAL_ALIGNMENT) as VerticalAlignment?;
                     runs.Add(r);
                     break;

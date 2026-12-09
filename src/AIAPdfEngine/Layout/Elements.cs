@@ -94,6 +94,8 @@ public class Div : BlockElement<Div>
     /// width, but takes no space in the flow and does not count for the container's intrinsic width (iText positioned renderers).
     /// </summary>
     internal bool OutOfFlow;
+    /// <summary>Called with the page and the border box (page coordinates) once the box is drawn (HTML form fields).</summary>
+    internal Action<AIAPdfEngine.Layout.Renderer.PlacedBox>? OnPlaced;
     /// <summary>CSS position: absolute (or fixed) with its offsets: laid out against the nearest containing block.</summary>
     internal AbsPosition? Abs;
     /// <summary>A positioned box (CSS position other than static): the containing block of absolutely positioned descendants.</summary>
@@ -199,6 +201,8 @@ public class List : BlockElement<List>
 internal sealed class InlineBox : AbstractElement<InlineBox>, ILeafElement
 {
     internal readonly IBlockElement Box;
+    /// <summary>Distance of the box's baseline above its bottom edge (0: the bottom sits on the line's baseline).</summary>
+    internal float Baseline;
     public InlineBox(IBlockElement box) { Box = box; }
 }
 

@@ -146,6 +146,7 @@ public class PdfType1Font : PdfFont
 public class PdfType0Font : PdfFont
 {
     private readonly TrueTypeFont _ttf;
+    internal TrueTypeFont Ttf => _ttf;
     private readonly bool _subset;
     private readonly SortedDictionary<int, string> _used = new(); // gid -> unicode text
     private PdfDictionary? _cidFont, _descriptor;

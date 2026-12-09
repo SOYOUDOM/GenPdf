@@ -898,6 +898,43 @@ Test("SvgConverter: ConvertToImage / DrawOnCanvas; path data with arcs, smooth c
     Assert(Math.Abs(tx - 10) < 1e-6 && Math.Abs(ty - 22) < 1e-6, "transform list order: " + (tx, ty));
 });
 
+Test("HTML form controls: Chrome sizes and baselines; canvas/video boxes; AcroForm fields", () =>
+{
+    var b = Html("<!DOCTYPE html><body style='font:16px Arial;margin:0'><p style='margin:0'>Name: <input value='Sok Dara'> X <input size=10>Y</p>" +
+                 "<p>A<input type=checkbox checked>B<button>Send form</button>C</p><p>D<canvas></canvas>E</p></body>");
+    var name = TextAt(b, "Name:");
+    var sok = TextAt(b, "Sok");
+    Assert(Math.Abs(sok.Y - name.Y) < 0.01f, $"value on the text baseline: {sok.Y} vs {name.Y}");
+    // Chrome: a size=20 input is 185px wide (20 x 8px + 25px - 8px + 2 x 4px), size=10 105px; text starts 4px inside
+    // (TextAt gives the start of the text chunk, here " X ")
+    Near((TextAt(b, "X").X - sok.X, 0), (185 - 4) * 0.75f, 0, "X after the 185px input");
+    float xy = TextAt(b, "Y").X - TextAt(b, "X").X;
+    Assert(Math.Abs(xy - (4.45f + 10.67f + 4.45f + 105) * 0.75f) < 0.2f, "size=10 input is 105px: " + xy);
+    // checkbox 13px + margins 4 + 3; button = text + 2 x 8px
+    float ab = TextAt(b, "B").X - TextAt(b, "A").X;
+    Assert(Math.Abs(ab - (10.67f + 20) * 0.75f) < 0.6f, "checkbox box: " + ab);
+    float de = TextAt(b, "E").X - TextAt(b, "D").X;
+    Assert(Math.Abs(de - (11.55f + 300) * 0.75f) < 0.6f, "canvas reserves 300px: " + de);
+    Assert(TextAt(b, "Send").Y == TextAt(b, "A").Y, "button text on the baseline");
+
+    var form = "<form><input name=first value='Sok Dara'> <input type=checkbox name=agree checked> <input type=radio name=plan value=basic>" +
+               "<input type=radio name=plan value=premium checked> <select name=status><option>Single</option><option selected>Married</option></select>" +
+               "<textarea name=note>Hello</textarea><input type=password name=pin value=1234></form>";
+    var acro = Html(form, new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome).SetCreateAcroForm(true));
+    using var doc = new PdfDocument(new PdfReader(new MemoryStream(acro)));
+    var fields = AIAPdfEngine.Forms.PdfAcroForm.GetAcroForm(doc, false)!.GetAllFormFields();
+    Assert(fields["first"].GetValueAsString() == "Sok Dara", "text field");
+    Assert(fields["agree"].GetValueAsString() == "Yes", "checkbox: " + fields["agree"].GetValueAsString());
+    Assert(fields["plan"].GetValueAsString() == "premium", "radio group: " + fields["plan"].GetValueAsString());
+    Assert(fields["status"].GetValueAsString() == "Married", "combo box");
+    Assert(fields["note"].GetValueAsString() == "Hello", "textarea");
+    Assert(fields.ContainsKey("pin"), "password");
+    Assert(!Text(acro).Contains("[x]"), "no text stand-ins");
+    // without the option the controls are only drawn
+    var flat = Html(form);
+    Assert(AIAPdfEngine.Forms.PdfAcroForm.GetAcroForm(new PdfDocument(new PdfReader(new MemoryStream(flat))), false) == null, "no form by default");
+});
+
 Test("Brotli decoder (RFC 7932) == .NET BrotliEncoder at all qualities and window sizes", () =>
 {
     var inputs = new List<byte[]>
