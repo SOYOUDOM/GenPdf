@@ -15,7 +15,7 @@ public sealed class ComputedStyle
     {
         "color", "font-family", "font-size", "font-style", "font-weight", "font-variant", "line-height", "letter-spacing", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "list-style-type", "list-style-position", "visibility", "direction",
-        "border-collapse", "border-spacing", "caption-side", "text-decoration-color", "orphans", "widows"
+        "border-collapse", "border-spacing", "caption-side", "text-decoration-color", "orphans", "widows", "quotes"
     };
 
     public ComputedStyle(ComputedStyle? parent) { Parent = parent; if (parent != null) RootFontSize = parent.RootFontSize; }
@@ -149,22 +149,26 @@ a:link, a[href] { color: blue }
         foreach (var s in authorSheets) foreach (var r in s.Rules) _rules.Add((r, 2));
     }
 
-    public ComputedStyle Compute(HtmlNode node, ComputedStyle? parent)
+    /// <summary>The style of an element, or with <paramref name="pseudo"/> ("before" / "after") of its generated box.</summary>
+    public ComputedStyle Compute(HtmlNode node, ComputedStyle? parent, string? pseudo = null)
     {
         var cs = new ComputedStyle(parent);
         // gather (important, origin, specificity, order, prop, value) – shorthands are expanded after var() substitution
         var raw = new List<(int imp, int origin, (int, int, int) spec, int order, string prop, string value)>();
         foreach (var (rule, origin) in _rules)
-            if (rule.Selector.Matches(node))
+            if (rule.Selector.PseudoElement == pseudo && rule.Selector.Matches(node))
                 foreach (var d in rule.Declarations)
                     raw.Add((d.Important ? 1 : 0, origin, rule.Selector.Specificity, rule.Order, d.Property, d.Value));
         int order = 0;
-        foreach (var (p, v) in PresentationalHints(node))
-            raw.Add((0, 1, (0, 0, 0), order++, p, v));
-        var inline = node.Attr("style");
-        if (!string.IsNullOrWhiteSpace(inline))
-            foreach (var d in CssParser.ParseDeclarations(inline!))
-                raw.Add((d.Important ? 1 : 0, 3, (1000, 0, 0), order++, d.Property, d.Value));
+        if (pseudo == null)
+        {
+            foreach (var (p, v) in PresentationalHints(node))
+                raw.Add((0, 1, (0, 0, 0), order++, p, v));
+            var inline = node.Attr("style");
+            if (!string.IsNullOrWhiteSpace(inline))
+                foreach (var d in CssParser.ParseDeclarations(inline!))
+                    raw.Add((d.Important ? 1 : 0, 3, (1000, 0, 0), order++, d.Property, d.Value));
+        }
         var sorted = raw.OrderBy(d => d.imp).ThenBy(d => d.origin).ThenBy(d => d.spec.Item1).ThenBy(d => d.spec.Item2).ThenBy(d => d.spec.Item3).ThenBy(d => d.order).ToList();
         // 1. custom properties first, so var() can see them
         foreach (var d in sorted.Where(d => d.prop.StartsWith("--"))) cs.Specified[d.prop] = d.value;
@@ -182,7 +186,7 @@ a:link, a[href] { color: blue }
         // th is centred only while its parent's text-align is the initial value (HTML rendering rules, Chrome's
         // -internal-center); otherwise it inherits, e.g. body { text-align: justify } justifies header cells too.
         // pdfHTML centres them always (th { text-align: center } in its default style sheet)
-        if (node.Tag == "th" && !cs.Specified.ContainsKey("text-align") && (_pdfHtml || parent?.Get("text-align") is null or "start"))
+        if (pseudo == null && node.Tag == "th" && !cs.Specified.ContainsKey("text-align") && (_pdfHtml || parent?.Get("text-align") is null or "start"))
             cs.Specified["text-align"] = "center";
         // pdfHTML knows only left / right / center / justify; any other value (start, end, ...) is ignored and the
         // element keeps its parent's alignment
@@ -208,7 +212,7 @@ a:link, a[href] { color: blue }
             cs.FontSize = size ?? parentSize;
         }
         else cs.FontSize = parentSize;
-        if (node.Tag == "html") cs.RootFontSize = cs.FontSize;
+        if (node.Tag == "html" && pseudo == null) cs.RootFontSize = cs.FontSize;
         // inherited lengths relative to the font (em, ex, rem, % of the font size) compute at the declaring element and
         // inherit as absolute lengths; only a plain number line-height inherits as a factor
         foreach (var prop in FontRelativeInherited)

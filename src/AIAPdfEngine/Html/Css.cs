@@ -341,11 +341,24 @@ public sealed class CssSelector
 
     private readonly List<Compound> _parts = new();
     public (int a, int b, int c) Specificity { get; private set; }
+    /// <summary>"before" / "after" for a <c>::before</c> / <c>::after</c> selector, else null.</summary>
+    public string? PseudoElement { get; private set; }
+
+    private static readonly Regex PseudoElementSuffix = new(@"::?(before|after)\s*$", RegexOptions.IgnoreCase);
 
     public static CssSelector? Parse(string text)
     {
-        if (text.Contains("::") || Regex.IsMatch(text, @":(before|after|hover|focus|active|visited|placeholder|selection)\b")) return null;
-        var sel = new CssSelector();
+        string? pseudo = null;
+        var pm = PseudoElementSuffix.Match(text);
+        if (pm.Success)
+        {
+            pseudo = pm.Groups[1].Value.ToLowerInvariant();
+            text = text[..pm.Index];
+            if (text.Length == 0 || char.IsWhiteSpace(text[^1]) || text[^1] is '>' or '+' or '~') text += "*";
+        }
+        // other pseudo-elements and interactive states never apply to a printed document
+        if (text.Contains("::") || Regex.IsMatch(text, @":(before|after|hover|focus|focus-within|focus-visible|active|visited|placeholder|selection|marker|first-line|first-letter|target)\b")) return null;
+        var sel = new CssSelector { PseudoElement = pseudo };
         int i = 0;
         char comb = ' ';
         while (i < text.Length)
@@ -377,7 +390,12 @@ public sealed class CssSelector
                     string arg = "";
                     if (i < text.Length && text[i] == '(')
                     {
-                        int e = text.IndexOf(')', i);
+                        int depth = 0, e = -1;
+                        for (int k = i; k < text.Length; k++)
+                        {
+                            if (text[k] == '(') depth++;
+                            else if (text[k] == ')' && --depth == 0) { e = k; break; }
+                        }
                         if (e < 0) return null;
                         arg = text.Substring(i + 1, e - i - 1).Trim();
                         i = e + 1;
@@ -398,6 +416,7 @@ public sealed class CssSelector
             b += p.Classes.Count + p.Attrs.Count + p.Pseudos.Count;
             if (p.Tag != null) cc++;
         }
+        if (pseudo != null) cc++;
         sel.Specificity = (a, b, cc);
         return sel;
     }
@@ -484,12 +503,57 @@ public sealed class CssSelector
                 "root" => n.Tag == "html",
                 "empty" => n.Children.Count == 0,
                 "checked" => n.Attr("checked") != null || n.Attr("selected") != null,
+                "first-of-type" => TypeIndex(n) == 0,
+                "last-of-type" => TypeIndex(n, fromEnd: true) == 0,
+                "only-of-type" => TypeIndex(n) == 0 && TypeIndex(n, fromEnd: true) == 0,
+                "nth-of-type" => NthMatch(arg, TypeIndex(n) + 1),
+                "nth-last-of-type" => NthMatch(arg, TypeIndex(n, fromEnd: true) + 1),
+                "is" or "where" or "matches" or "-webkit-any" => CssParser.SplitTopLevel(arg, ',').Any(a => Parse(a.Trim()) is { } inner && inner.Matches(n)),
+                "has" => CssParser.SplitTopLevel(arg, ',').Any(a => HasMatch(n, a.Trim())),
+                "disabled" => n.Attr("disabled") != null,
+                "enabled" => n.Tag is "input" or "select" or "textarea" or "button" && n.Attr("disabled") == null,
+                "required" => n.Attr("required") != null,
+                "optional" => n.Tag is "input" or "select" or "textarea" && n.Attr("required") == null,
+                "read-only" => n.Attr("readonly") != null || n.Attr("disabled") != null,
+                "lang" => (LangOf(n) ?? "").Equals(arg, StringComparison.OrdinalIgnoreCase) || (LangOf(n) ?? "").StartsWith(arg + "-", StringComparison.OrdinalIgnoreCase),
                 "link" or "any-link" => n.Tag == "a" && n.Attr("href") != null,
                 _ => false
             };
             if (!ok) return false;
         }
         return true;
+    }
+
+    /// <summary>Position among the element siblings with the same tag (0-based), from the start or the end.</summary>
+    private static int TypeIndex(HtmlNode n, bool fromEnd = false)
+    {
+        if (n.Parent == null) return 0;
+        var same = n.Parent.Children.Where(c => !c.IsText && c.Tag == n.Tag).ToList();
+        int i = same.IndexOf(n);
+        return fromEnd ? same.Count - 1 - i : i;
+    }
+
+    private static string? LangOf(HtmlNode n)
+    {
+        for (var p = n; p != null; p = p.Parent) if (p.Attr("lang") is { } l) return l;
+        return null;
+    }
+
+    /// <summary>:has(selector) – a descendant (or with "&gt;" a child, "+" / "~" a following sibling) matches.</summary>
+    private static bool HasMatch(HtmlNode n, string rel)
+    {
+        if (rel.Length == 0) return false;
+        char comb = rel[0] is '>' or '+' or '~' ? rel[0] : ' ';
+        var inner = Parse(comb == ' ' ? rel : rel[1..].Trim());
+        if (inner == null) return false;
+        IEnumerable<HtmlNode> candidates = comb switch
+        {
+            '>' => n.Children.Where(c => !c.IsText),
+            '+' => n.Parent?.Children.SkipWhile(c => c != n).Skip(1).Where(c => !c.IsText).Take(1) ?? Enumerable.Empty<HtmlNode>(),
+            '~' => n.Parent?.Children.SkipWhile(c => c != n).Skip(1).Where(c => !c.IsText) ?? Enumerable.Empty<HtmlNode>(),
+            _ => n.Descendants().Where(c => !c.IsText)
+        };
+        return candidates.Any(inner.Matches);
     }
 
     private static bool NthMatch(string arg, int pos)

@@ -237,6 +237,47 @@ public class FontProvider
         return listed.Concat(_faces.Where(f => !listed.Contains(f)).OrderByDescending(Score)).Select(Load);
     }
 
+    private readonly Dictionary<int, PdfFont?> _lastResort = new();
+
+    /// <summary>Families tried first for characters no registered font has (symbols, arrows, other scripts), like a browser.</summary>
+    private static readonly string[] PreferredLastResort =
+    {
+        "segoe ui symbol", "segoe ui emoji", "dejavu sans", "noto sans symbols", "noto sans symbols 2", "noto sans", "arial unicode ms",
+        "symbola", "liberation sans", "freesans", "segoe ui", "arial", "noto sans cjk sc", "microsoft yahei", "simsun", "ms gothic"
+    };
+
+    /// <summary>
+    /// An installed font that has a glyph for <paramref name="cp"/> when no registered font has one (browsers fall back to
+    /// any system font): regular faces of well-known Unicode fonts first, then any face. Null when system fonts are off.
+    /// </summary>
+    internal PdfFont? LastResort(int cp)
+    {
+        if (!_systemFonts) return null;
+        lock (_lastResort)
+        {
+            if (_lastResort.TryGetValue(cp, out var cached)) return cached;
+            SystemFonts.Entry? pick = null;
+            foreach (var fam in PreferredLastResort)
+            {
+                pick = SystemFonts.Find(fam).OrderBy(e => e.Italic ? 1 : 0).ThenBy(e => Math.Abs(e.Weight - 400)).FirstOrDefault(e => SystemFonts.Covers(e, cp));
+                if (pick != null) break;
+            }
+            pick ??= SystemFonts.All().Where(e => !e.Italic).OrderBy(e => Math.Abs(e.Weight - 400)).FirstOrDefault(e => SystemFonts.Covers(e, cp));
+            PdfFont? font = null;
+            if (pick != null)
+            {
+                var face = new Face { Family = pick.Families.First(), Path = pick.Path, Index = pick.Index, Weight = pick.Weight, Italic = pick.Italic };
+                var same = _lastResortFaces.FirstOrDefault(f => f.Path == face.Path && f.Index == face.Index);
+                if (same == null) { _lastResortFaces.Add(face); same = face; }
+                try { font = Load(same); } catch (Exception) { font = null; }
+            }
+            _lastResort[cp] = font;
+            return font;
+        }
+    }
+
+    private readonly List<Face> _lastResortFaces = new();
+
     internal IEnumerable<PdfFont> StandardFallbacks() =>
         _faces.Where(f => f.Standard && !f.Bold && !f.Italic).Select(Load);
 }

@@ -960,6 +960,25 @@ Test("HTML: @media queries (Chrome: print + page area width; pdfHTML: its defaul
     Assert(!Moved(p, "AAA", 36) && !Moved(p, "BBB", 36) && !Moved(p, "CCC", 36) && Moved(p, "DDD", 36) && !Moved(p, "FFF", 36), "pdfHTML");
 });
 
+Test("HTML: ::before / ::after content, attr(), counters, quotes (pdfHTML 5.0.2 output)", () =>
+{
+    const string html = "<style>body{font:12pt Helvetica} p{margin:0} .a::before{content:'[' attr(data-x) '] '} .a::after{content:' (end)'}" +
+        ".blk::before{content:'BLOCK BEFORE';display:block} ol.c{counter-reset:sec;list-style:none} ol.c li{counter-increment:sec}" +
+        "ol.c li::before{content:counter(sec) '. '} ol.c ol{counter-reset:sec;list-style:none} ol.c ol li::before{content:counters(sec, '.') ' '}" +
+        "q::before{content:open-quote} q::after{content:close-quote} .esc::before{content:'\\201C x'} h2{counter-increment:h;margin:0;font-size:12pt}" +
+        "h2::before{content:'Chapter ' counter(h, upper-roman) ': '}</style>" +
+        "<p class=a data-x=42>middle</p><div class=blk>after block</div><ol class=c><li>one</li><li>two<ol><li>sub a</li><li>sub b</li></ol></li><li>three</li></ol>" +
+        "<p>He said <q>hi <q>there</q></q>.</p><p class=esc>escaped</p><h2>Intro</h2><h2>Next</h2>";
+    var p = Html(html, PdfHtmlProps());
+    var t = Text(p);
+    foreach (var want in new[] { "[42] middle (end)", "BLOCK BEFORE\nafter block", "1. one", "2. two", "2.1 sub a", "2.2 sub b", "3. three", "He said «hi «there»».", "\u201Cxescaped", "Chapter I: Intro", "Chapter II: Next" })
+        Assert(t.Replace(" escaped", "escaped").Replace("\u201C x", "\u201Cx").Contains(want), $"missing '{want}' in: {t}");
+    Near(TextAt(p, "BLOCK BEFORE"), 36, 781.62f, "block ::before (pdfHTML)");
+    Near(TextAt(p, "2.1"), 96, 714.42f, "nested counters (pdfHTML)");
+    // Chrome: “ ” then ‘ ’
+    Assert(Text(Html(html)).Contains("He said \u201Chi \u2018there\u2019\u201D."), "Chrome quotes");
+});
+
 Test("HtmlConverter defaults to pdfHTML mode (code written for iText pdfHTML needs no changes)", () =>
 {
     float FirstX(AIAPdfEngine.Html.ConverterProperties? props)

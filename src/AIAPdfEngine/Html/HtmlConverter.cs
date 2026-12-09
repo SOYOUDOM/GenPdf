@@ -376,7 +376,165 @@ internal sealed class HtmlBuilder
         ApplyPageRules();
         ApplyPageBox();
         SetViewport(PageSize, MarginTop, MarginRight, MarginBottom, MarginLeft);
+        // every element's style is resolved before generated content is inserted (:first-child etc. see the source tree)
+        foreach (var n in root.Descendants().ToList()) if (!n.IsText) Style(n);
+        GenerateContent(root);
         if (_props.PdfHtml) UnwrapUnknownElements(root);
+    }
+
+    // ===================================================================== generated content (::before / ::after, counters)
+
+    private readonly Dictionary<string, List<int>> _counters = new();
+    private int _quoteDepth;
+
+    /// <summary>Elements without ::before / ::after boxes (replaced and void elements).</summary>
+    private static readonly HashSet<string> NoPseudo = new(StringComparer.Ordinal)
+    {
+        "img", "br", "wbr", "hr", "input", "select", "textarea", "svg", "canvas", "video", "audio", "iframe", "object", "embed",
+        "col", "colgroup", "meta", "link", "style", "script", "title", "head", "base", "html", "#document", "option", "optgroup"
+    };
+
+    /// <summary>
+    /// Inserts the ::before / ::after boxes (as child nodes "::before" / "::after" with their own style) and evaluates
+    /// CSS counters (counter-reset / -set / -increment, counter(), counters(), list-item) and quotes in document order.
+    /// </summary>
+    private void GenerateContent(HtmlNode parent)
+    {
+        var created = new List<string>();
+        foreach (var child in parent.Children.ToList())
+        {
+            if (child.IsText || child.Tag == null || child.Tag.StartsWith("::")) continue;
+            var st = Style(child);
+            if (st.Display == "none") continue;
+            // counter-reset creates a new counter for the element, its descendants and its following siblings
+            foreach (var (name, v) in CounterList(st.Get("counter-reset"), 0)) { Counter(name).Add(v); created.Add(name); }
+            if (child.Tag is "ol" or "ul" or "menu" or "dir" && !(st.Get("counter-reset") ?? "").Contains("list-item"))
+            {
+                int start = int.TryParse(child.Attr("start"), out var sv) ? sv - 1 : 0;
+                Counter("list-item").Add(start); created.Add("list-item");
+            }
+            foreach (var (name, v) in CounterList(st.Get("counter-set"), 0)) { var c = Counter(name); if (c.Count == 0) { c.Add(0); created.Add(name); } c[^1] = v; }
+            var inc = CounterList(st.Get("counter-increment"), 1).ToList();
+            if (st.Display == "list-item" && !inc.Any(x => x.name == "list-item")) inc.Add(("list-item", 1));
+            foreach (var (name, v) in inc) { var c = Counter(name); if (c.Count == 0) { c.Add(0); created.Add(name); } c[^1] += v; }
+
+            bool pseudo = !NoPseudo.Contains(child.Tag);
+            if (pseudo) InsertPseudo(child, st, "before");
+            GenerateContent(child);
+            if (pseudo) InsertPseudo(child, st, "after");
+        }
+        foreach (var name in created) { var c = Counter(name); if (c.Count > 0) c.RemoveAt(c.Count - 1); }
+    }
+
+    private List<int> Counter(string name)
+    {
+        if (!_counters.TryGetValue(name, out var c)) _counters[name] = c = new List<int>();
+        return c;
+    }
+
+    private static IEnumerable<(string name, int value)> CounterList(string? v, int def)
+    {
+        if (string.IsNullOrWhiteSpace(v) || v!.Trim() == "none") yield break;
+        var t = CssValues.Tokens(v);
+        for (int i = 0; i < t.Count; i++)
+        {
+            var name = t[i];
+            if (!Regex.IsMatch(name, @"^-?[A-Za-z_][\w-]*$") || name is "none" or "inherit" or "initial" or "unset") continue;
+            int value = def;
+            if (i + 1 < t.Count && int.TryParse(t[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n)) { value = n; i++; }
+            yield return (name, value);
+        }
+    }
+
+    private void InsertPseudo(HtmlNode el, ComputedStyle st, string which)
+    {
+        var ps = _resolver.Compute(el, st, which);
+        var content = ps.Get("content")?.Trim();
+        if (content == null || content is "normal" or "none" || ps.Display == "none") return;
+        var node = new HtmlNode { Tag = "::" + which, Parent = el };
+        var sb = new StringBuilder();
+        void FlushText()
+        {
+            if (sb.Length == 0) return;
+            node.Children.Add(new HtmlNode { Text = sb.ToString(), Parent = node });
+            sb.Clear();
+        }
+        var quotes = QuotePairs(ps.Get("quotes"));
+        foreach (var tok in CssValues.Tokens(content))
+        {
+            var t = tok.Trim();
+            if (t.Length >= 2 && t[0] is '"' or '\'' && t[^1] == t[0]) sb.Append(CssUnescape(t[1..^1]));
+            else if (t.StartsWith("attr(", StringComparison.OrdinalIgnoreCase)) sb.Append(el.Attr(t[5..^1].Trim().Split(' ')[0]) ?? "");
+            else if (t.StartsWith("counters(", StringComparison.OrdinalIgnoreCase))
+            {
+                var args = CssParser.SplitTopLevel(t[9..^1], ',').Select(a => a.Trim()).ToList();
+                var values = args.Count > 0 && _counters.TryGetValue(args[0], out var cv) && cv.Count > 0 ? cv : new List<int> { 0 };
+                string sep = args.Count > 1 ? CssUnescape(CssValues.Unquote(args[1])) : "";
+                string style = args.Count > 2 ? args[2] : "decimal";
+                sb.Append(string.Join(sep, values.Select(v => FormatCounter(v, style))));
+            }
+            else if (t.StartsWith("counter(", StringComparison.OrdinalIgnoreCase))
+            {
+                var args = CssParser.SplitTopLevel(t[8..^1], ',').Select(a => a.Trim()).ToList();
+                int v = args.Count > 0 && _counters.TryGetValue(args[0], out var cv) && cv.Count > 0 ? cv[^1] : 0;
+                sb.Append(FormatCounter(v, args.Count > 1 ? args[1] : "decimal"));
+            }
+            else if (t == "open-quote") { if (quotes.Count > 0) sb.Append(quotes[Math.Min(_quoteDepth, quotes.Count - 1)].open); _quoteDepth++; }
+            else if (t == "close-quote") { _quoteDepth = Math.Max(0, _quoteDepth - 1); if (quotes.Count > 0) sb.Append(quotes[Math.Min(_quoteDepth, quotes.Count - 1)].close); }
+            else if (t == "no-open-quote") _quoteDepth++;
+            else if (t == "no-close-quote") _quoteDepth = Math.Max(0, _quoteDepth - 1);
+            else if (t.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && PageBackgroundUrl(t) is { } url)
+            {
+                FlushText();
+                var img = new HtmlNode { Tag = "img", Parent = node };
+                img.Attributes["src"] = url;
+                node.Children.Add(img);
+                var imgStyle = new ComputedStyle(ps) { FontSize = ps.FontSize };
+                imgStyle.Specified["display"] = "inline";
+                _styles[img] = imgStyle;
+                _nodeOf[imgStyle] = img;
+            }
+        }
+        FlushText();
+        if (which == "before") el.Children.Insert(0, node); else el.Children.Add(node);
+        _styles[node] = ps;
+        _nodeOf[ps] = node;
+    }
+
+    private List<(string open, string close)> QuotePairs(string? v)
+    {
+        var res = new List<(string, string)>();
+        // default quotes: Chrome (no lang) “ ” then ‘ ’; pdfHTML « » at every level
+        if (v == null || v == "auto")
+            return _props.PdfHtml ? new List<(string, string)> { ("\u00AB", "\u00BB") } : new List<(string, string)> { ("\u201C", "\u201D"), ("\u2018", "\u2019") };
+        if (v == "none") return res;
+        var t = CssValues.Tokens(v).Where(x => x.Length >= 2 && x[0] is '"' or '\'').Select(x => CssUnescape(x[1..^1])).ToList();
+        for (int i = 0; i + 1 < t.Count; i += 2) res.Add((t[i], t[i + 1]));
+        return res;
+    }
+
+    /// <summary>CSS string escapes: <c>\201C</c> (1–6 hex digits, one following space eaten), <c>\A</c> = line feed, <c>\x</c> = x.</summary>
+    internal static string CssUnescape(string s)
+    {
+        if (s.IndexOf('\\') < 0) return s;
+        var sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '\\' || i + 1 >= s.Length) { sb.Append(s[i]); continue; }
+            int j = i + 1, start = j;
+            while (j < s.Length && j - start < 6 && Uri.IsHexDigit(s[j])) j++;
+            if (j > start)
+            {
+                int cp = int.Parse(s.Substring(start, j - start), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                if (cp == 0 || cp > 0x10FFFF || cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
+                sb.Append(char.ConvertFromUtf32(cp));
+                if (j < s.Length && s[j] == ' ') j++;
+                i = j - 1;
+            }
+            else if (s[j] == '\n') i = j; // escaped newline: line continuation
+            else { sb.Append(s[j]); i = j; }
+        }
+        return sb.ToString();
     }
 
     /// <summary>Elements pdfHTML has a tag worker for; others (custom tags such as <c>&lt;page&gt;</c>) produce no box.</summary>
@@ -390,7 +548,7 @@ internal sealed class HtmlBuilder
         "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd",
         "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
         "img", "svg", "object", "input", "button", "select", "option", "optgroup", "textarea", "form", "fieldset", "legend",
-        "progress", "meter", "image", "math",
+        "progress", "meter", "image", "math", "::before", "::after",
     };
 
     /// <summary>
@@ -663,7 +821,7 @@ internal sealed class HtmlBuilder
         var sb = new StringBuilder();
         foreach (Match m in Regex.Matches(content, @"""((?:[^""\\]|\\.)*)""|'((?:[^'\\]|\\.)*)'|counter\(\s*(pages?)\s*(?:,\s*([\w-]+))?\s*\)"))
         {
-            if (m.Groups[1].Success || m.Groups[2].Success) sb.Append(Regex.Unescape((m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value)));
+            if (m.Groups[1].Success || m.Groups[2].Success) sb.Append(CssUnescape(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
             else
             {
                 int v = m.Groups[3].Value == "pages" ? total : page;
@@ -674,8 +832,14 @@ internal sealed class HtmlBuilder
         return sb.ToString();
     }
 
-    private static string FormatCounter(int v, string style) => style switch
+    private static string FormatCounter(int v, string style) => style.Trim().ToLowerInvariant() switch
     {
+        "none" => "",
+        "disc" => "\u2022",
+        "circle" => "\u25E6",
+        "square" => "\u25AA",
+        "decimal-leading-zero" => v.ToString("00", CultureInfo.InvariantCulture),
+        "lower-greek" => List.Number(ListNumberingType.GREEK_LOWER, v),
         "lower-roman" => List.Number(ListNumberingType.ROMAN_LOWER, v),
         "upper-roman" => List.Number(ListNumberingType.ROMAN_UPPER, v),
         "lower-alpha" or "lower-latin" => List.Number(ListNumberingType.ENGLISH_LOWER, v),
@@ -1065,7 +1229,7 @@ internal sealed class HtmlBuilder
     {
         var run = new Text(text);
         var (font, simBold, simItalic, fallbacks) = FontFor(st);
-        run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(fallbacks);
+        run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(WithLastResort(text, font, fallbacks));
         // CSS: every inline box is as tall as its own line-height (inherited, so it differs from the block's only
         // when an inline element sets one)
         if (LeadingOf(st) is { } runLeading) run.SetProperty(Property.LEADING, runLeading);
@@ -1099,6 +1263,20 @@ internal sealed class HtmlBuilder
         if (link != null) run.SetAction(link);
         p.Add(run);
         return run;
+    }
+
+    /// <summary>Adds installed fonts for characters that neither the font nor its fallbacks can show (like a browser).</summary>
+    private PdfFont[] WithLastResort(string text, PdfFont font, PdfFont[] fallbacks)
+    {
+        List<PdfFont>? extra = null;
+        for (int i = 0; i < text.Length; i++)
+        {
+            int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? char.ConvertToUtf32(text[i], text[++i]) : text[i];
+            if (cp < 0x21 || cp is 0xA0 or 0xAD || cp >= 0x200B && cp <= 0x200F || cp is 0x2060 or 0xFEFF || cp >= 0xFE00 && cp <= 0xFE0F) continue;
+            if (font.ContainsGlyph(cp) || fallbacks.Any(f => f.ContainsGlyph(cp)) || extra != null && extra.Any(f => f.ContainsGlyph(cp))) continue;
+            if (_fonts.LastResort(cp) is { } lr) (extra ??= new List<PdfFont>()).Add(lr);
+        }
+        return extra == null ? fallbacks : fallbacks.Concat(extra.Distinct()).ToArray();
     }
 
     private void AddInline(InlineCtx ctx, HtmlNode n, ComputedStyle st, float avail)
