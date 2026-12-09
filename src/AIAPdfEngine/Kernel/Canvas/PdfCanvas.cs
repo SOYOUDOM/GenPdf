@@ -303,6 +303,12 @@ public class PdfCanvas
 
     public PdfCanvas AddXObjectWithTransformationMatrix(PdfXObject xobject, float a, float b, float c, float d, float e, float f)
     {
+        if (xobject is PdfFormXObject { Deferred: { } deferred } fx)
+        {
+            // content drawn when the form is first used (needs the document, e.g. SVG converted without one)
+            fx.Deferred = null;
+            deferred(new PdfCanvas(fx, _doc));
+        }
         PdfName name = xobject is PdfImageXObject img ? _resources.AddImage(img) : _resources.AddForm((PdfFormXObject)xobject);
         SaveState();
         ConcatMatrix(a, b, c, d, e, f);
@@ -380,6 +386,8 @@ public class PdfFormXObject : PdfXObject
     private readonly PdfStream _stream;
     internal MemoryStream Buffer { get; } = new();
     private bool _registered;
+    /// <summary>Draws the content when the form is first placed on a canvas (the document is known then).</summary>
+    internal Action<PdfCanvas>? Deferred;
 
     public PdfFormXObject(Rectangle bbox)
     {
@@ -429,7 +437,7 @@ public class PdfExtGState
     public PdfExtGState SetLineWidth(float w) { _dict.Put("LW", new PdfNumber(w)); return this; }
 }
 
-/// <summary>Axial (linear) and radial gradients between two RGB colors.</summary>
+/// <summary>Axial (linear) and radial gradients between two RGB colors or through several color stops.</summary>
 public class PdfShading
 {
     private readonly PdfDictionary _dict;
@@ -443,6 +451,43 @@ public class PdfShading
         return new PdfDictionary().Put("FunctionType", new PdfNumber(2)).Put("Domain", new PdfArray(0, 1))
             .Put("C0", new PdfArray(r0, g0, b0)).Put("C1", new PdfArray(r1, g1, b1)).Put("N", new PdfNumber(1));
     }
+
+    /// <summary>A function over [0, 1] through color stops (offsets ascending in [0, 1]): stitched linear segments.</summary>
+    private static PdfDictionary Function(float[] offsets, Color[] colors)
+    {
+        if (offsets.Length != colors.Length || colors.Length == 0) throw new ArgumentException("one offset per color");
+        var o = new List<float>(); var c = new List<Color>();
+        for (int i = 0; i < colors.Length; i++)
+        {
+            float v = NetCompat.Clamp(offsets[i], 0f, 1f);
+            if (o.Count > 0 && v < o[^1]) v = o[^1];
+            o.Add(v); c.Add(colors[i]);
+        }
+        if (o[0] > 0) { o.Insert(0, 0); c.Insert(0, c[0]); }
+        if (o[^1] < 1) { o.Add(1); c.Add(c[^1]); }
+        if (o.Count == 2) return Function(c[0], c[1]);
+        var functions = new PdfArray(); var bounds = new PdfArray(); var encode = new PdfArray();
+        for (int i = 0; i + 1 < o.Count; i++)
+        {
+            functions.Add(Function(c[i], c[i + 1]));
+            if (i > 0) bounds.Add(new PdfNumber(o[i]));
+            encode.Add(new PdfNumber(0)).Add(new PdfNumber(1));
+        }
+        return new PdfDictionary().Put("FunctionType", new PdfNumber(3)).Put("Domain", new PdfArray(0, 1))
+            .Put("Functions", functions).Put("Bounds", bounds).Put("Encode", encode);
+    }
+
+    /// <summary>Linear gradient through several color stops (offsets 0..1 along the axis).</summary>
+    public static PdfShading CreateAxial(float x0, float y0, float x1, float y1, float[] offsets, Color[] colors, bool extend = true) =>
+        new(new PdfDictionary().Put("ShadingType", new PdfNumber(2)).Put(PdfName.ColorSpace, new PdfName("DeviceRGB"))
+            .Put("Coords", new PdfArray(x0, y0, x1, y1)).Put("Function", Function(offsets, colors))
+            .Put("Extend", new PdfArray().Add(new PdfBoolean(extend)).Add(new PdfBoolean(extend))).MakeIndirect());
+
+    /// <summary>Radial gradient through several color stops from circle 0 (offset 0) to circle 1 (offset 1).</summary>
+    public static PdfShading CreateRadial(float x0, float y0, float r0, float x1, float y1, float r1, float[] offsets, Color[] colors, bool extend = true) =>
+        new(new PdfDictionary().Put("ShadingType", new PdfNumber(3)).Put(PdfName.ColorSpace, new PdfName("DeviceRGB"))
+            .Put("Coords", new PdfArray(x0, y0, r0, x1, y1, r1)).Put("Function", Function(offsets, colors))
+            .Put("Extend", new PdfArray().Add(new PdfBoolean(extend)).Add(new PdfBoolean(extend))).MakeIndirect());
 
     public static PdfShading CreateAxial(float x0, float y0, Color c0, float x1, float y1, Color c1, bool extend = true) =>
         new(new PdfDictionary().Put("ShadingType", new PdfNumber(2)).Put(PdfName.ColorSpace, new PdfName("DeviceRGB"))

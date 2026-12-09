@@ -861,6 +861,43 @@ Test("HTML: multi-column (columns, column-width, gap, balancing, BFC) like Chrom
     Assert(Close("adipiscing elit. Sed do", 170.25f, 690.42f) && Close("ullamco laboris.", 302.25f, 664.92f), "column-width: " + TextAt(b, "ullamco laboris."));
 });
 
+Test("SVG: inline svg and <img> of an svg (shapes, gradients, clip, use/symbol, text) at Chrome's positions", () =>
+{
+    var b = Html("<!DOCTYPE html><html><head><style>body{font:14px Arial,Helvetica,sans-serif;color:#333}.icon path{fill:#c00}svg{border:1px solid #ccc}</style></head><body><p>Inline icon <svg class=\"icon\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><path d=\"M12 2 L15 9 L22 9 L16.5 13.5 L18.5 21 L12 16.5 L5.5 21 L7.5 13.5 L2 9 L9 9 Z\"/></svg> in text.</p><svg width=\"400\" height=\"200\" viewBox=\"0 0 400 200\"> <defs>  <linearGradient id=\"lg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0\" stop-color=\"#1e90ff\"/><stop offset=\"0.5\" stop-color=\"#fff\"/><stop offset=\"1\" stop-color=\"#ff4500\"/></linearGradient>  <radialGradient id=\"rg\"><stop offset=\"0%\" stop-color=\"yellow\"/><stop offset=\"100%\" stop-color=\"green\"/></radialGradient>  <clipPath id=\"cp\"><circle cx=\"340\" cy=\"150\" r=\"40\"/></clipPath> </defs> <rect x=\"10\" y=\"10\" width=\"180\" height=\"80\" rx=\"12\" fill=\"url(#lg)\" stroke=\"#333\" stroke-width=\"2\"/> <circle cx=\"250\" cy=\"50\" r=\"40\" fill=\"url(#rg)\"/> <ellipse cx=\"350\" cy=\"50\" rx=\"40\" ry=\"25\" fill=\"none\" stroke=\"purple\" stroke-width=\"4\" stroke-dasharray=\"8 4\"/> <polyline points=\"10,190 40,120 70,170 100,110 130,180\" fill=\"none\" stroke=\"teal\" stroke-width=\"3\" stroke-linejoin=\"round\"/> <path d=\"M150 190 Q 200 100 250 190 T 350 190\" fill=\"none\" stroke=\"#f90\" stroke-width=\"3\"/> <path d=\"M160 120 a 30 20 0 1 0 60 0 a 30 20 0 1 0 -60 0\" fill=\"#9cf\" opacity=\"0.7\"/> <g transform=\"translate(300,110) rotate(15)\" opacity=\"0.5\"><rect width=\"60\" height=\"40\" fill=\"navy\"/><rect x=\"20\" y=\"10\" width=\"60\" height=\"40\" fill=\"red\"/></g> <rect x=\"290\" y=\"100\" width=\"100\" height=\"100\" fill=\"orange\" clip-path=\"url(#cp)\"/> <text x=\"100\" y=\"60\" font-size=\"20\" text-anchor=\"middle\" font-weight=\"bold\" fill=\"#000\">Gradient</text> <text x=\"250\" y=\"105\" font-size=\"12\" text-anchor=\"middle\">r<tspan fill=\"red\" dy=\"-4\">adial</tspan></text> <line x1=\"0\" y1=\"100\" x2=\"400\" y2=\"100\" stroke=\"#aaa\" stroke-linecap=\"round\"/></svg><p>After the SVG.</p><svg viewBox=\"0 0 100 20\" style=\"width:300px\"><rect width=\"100\" height=\"20\" fill=\"#eee\"/><circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"currentColor\"/><text x=\"25\" y=\"14\" font-size=\"10\" font-family=\"serif\">viewBox only</text></svg></body></html>");
+    bool Close(byte[] pdf, string t, float x, float y) { var p = TextAt(pdf, t); return Math.Abs(p.X - x) < 0.6f && Math.Abs(p.Y - y) < 0.6f; }
+    Assert(Close(b, "Gradient", 78.66f, 725.67f), "svg text-anchor middle + bold: " + TextAt(b, "Gradient"));
+    Assert(Close(b, "After the SVG.", 33.75f, 597.42f) && Close(b, "viewBox only", 90.75f, 552.42f), "svg box sizes (attributes, viewBox ratio, border): " + TextAt(b, "viewBox only"));
+    var content = System.Text.Encoding.ASCII.GetString(b);
+    Assert(content.Contains("/FunctionType 3") && content.Contains("/ShadingType 3"), "multi-stop linear + radial gradients");
+    var c = Html("<!DOCTYPE html><html><head><style>body{font:14px Arial,Helvetica,sans-serif}</style></head><body><p>Logo: <img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiPjxyZWN0IHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiIHJ4PSI2IiBmaWxsPSIjMmE3Ii8+PHRleHQgeD0iNjAiIHk9IjI2IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTYiIGZpbGw9IndoaXRlIj5JTUcgU1ZHPC90ZXh0Pjwvc3ZnPg==\"> and scaled <img src=\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiPjxyZWN0IHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiIHJ4PSI2IiBmaWxsPSIjMmE3Ii8+PHRleHQgeD0iNjAiIHk9IjI2IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTYiIGZpbGw9IndoaXRlIj5JTUcgU1ZHPC90ZXh0Pjwvc3ZnPg==\" style=\"width:60px\"></p><svg width=\"300\" height=\"120\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"> <style>.lbl{font:bold 12px Arial;fill:#036} #c2{fill:tomato}</style> <defs><symbol id=\"dot\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"5\"/></symbol> <g id=\"pair\"><rect width=\"20\" height=\"20\" fill=\"gold\"/><rect x=\"25\" width=\"20\" height=\"20\"/></g></defs> <use xlink:href=\"#dot\" x=\"10\" y=\"10\" width=\"40\" height=\"40\" fill=\"navy\"/> <use href=\"#dot\" id=\"c2\" x=\"60\" y=\"10\" width=\"20\" height=\"20\"/> <use href=\"#pair\" x=\"100\" y=\"10\" fill=\"green\"/> <svg x=\"160\" y=\"0\" width=\"60\" height=\"60\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"#ddd\"/><path d=\"M1 9 L5 1 L9 9 Z\" fill=\"#a0a\"/></svg> <text x=\"10\" y=\"80\" class=\"lbl\">Label <tspan x=\"10\" dy=\"16\" font-style=\"italic\">second line</tspan></text> <text x=\"290\" y=\"110\" text-anchor=\"end\" font-size=\"10\" fill=\"#666\" letter-spacing=\"2\">END</text> <path d=\"M230 20 h40 v40 h-40 z M240 30 h20 v20 h-20 z\" fill-rule=\"evenodd\" fill=\"#08c\"/></svg><p>Done.</p></body></html>");
+    Assert(Close(c, "second line", 41.25f, 688.92f) && Close(c, "Done.", 33.75f, 648.42f), "use/symbol/nested svg/tspan x+dy: " + TextAt(c, "second line"));
+    Assert(Close(c, "IMG SVG", 82.32f, 784.17f), "<img> of an svg: " + TextAt(c, "IMG SVG"));
+    // pdfHTML mode keeps the svg children (unknown tags are only unwrapped outside svg)
+    var d = Html("<svg width='100' height='40'><rect width='100' height='40' fill='#eee'/><text x='5' y='20'>pdfhtml svg</text></svg>", PdfHtmlProps());
+    Assert(TextAt(d, "pdfhtml svg").X > 36, "svg in pdfHTML mode: " + TextAt(d, "pdfhtml svg"));
+});
+
+Test("SvgConverter: ConvertToImage / DrawOnCanvas; path data with arcs, smooth curves and implicit commands", () =>
+{
+    var ms = new MemoryStream();
+    using (var pdf = new PdfDocument(new PdfWriter(ms)))
+    {
+        var doc = new Document(pdf);
+        var img = AIAPdfEngine.Svg.Converter.SvgConverter.ConvertToImage("<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect width='200' height='100' fill='#eee'/><text x='10' y='50' font-size='20'>Vector text</text></svg>", pdf);
+        Assert(Math.Abs(img.GetImageWidth() - 150) < 0.01f && Math.Abs(img.GetImageHeight() - 75) < 0.01f, "px -> pt size: " + img.GetImageWidth());
+        doc.Add(img);
+        AIAPdfEngine.Svg.Converter.SvgConverter.DrawOnCanvas("<svg width='40' height='40'><circle cx='20' cy='20' r='20' fill='red'/></svg>", new PdfCanvas(pdf.GetFirstPage()), 300, 300);
+        doc.Close();
+    }
+    Assert(PdfTextExtractor.GetTextFromPage(new PdfDocument(new PdfReader(new MemoryStream(ms.ToArray()))).GetFirstPage()).Contains("Vector text"), "svg text is extractable");
+    var p = AIAPdfEngine.Svg.SvgPath.Parse("M10 10 a10 10 0 0 1 20 0 s 10 10 20 0 t 10 0 q5-5 10 0 h-5 v5 l1 1 2 2 z m 1 1 2 2");
+    var bb = p.BBox();
+    Assert(Math.Abs(bb.y0 - 0) < 0.01 && Math.Abs(bb.x1 - 70) < 0.01, "arc top and extents: " + bb);
+    var t = AIAPdfEngine.Svg.SvgRenderer.ParseTransform("translate(10,20) rotate(90) scale(2)")!.Value;
+    var (tx, ty) = t.Transform(1, 0);
+    Assert(Math.Abs(tx - 10) < 1e-6 && Math.Abs(ty - 22) < 1e-6, "transform list order: " + (tx, ty));
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

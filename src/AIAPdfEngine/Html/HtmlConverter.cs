@@ -278,7 +278,10 @@ internal sealed class HtmlBuilder
 
     // ===================================================================== resources
 
-    internal byte[]? Fetch(string url, string? baseDir = null)
+    internal byte[]? Fetch(string url, string? baseDir = null) => FetchUrl(url, baseDir ?? _baseDir, _retriever);
+
+    /// <summary>The bytes of a data: URI, or of a reference loaded through the retriever (relative to the base folder).</summary>
+    internal static byte[]? FetchUrl(string url, string baseDir, IResourceRetriever? retriever)
     {
         try
         {
@@ -291,9 +294,9 @@ internal sealed class HtmlBuilder
                 var payload = url[(comma + 1)..];
                 return meta.Contains(";base64", StringComparison.OrdinalIgnoreCase) ? Convert.FromBase64String(payload) : Encoding.UTF8.GetBytes(Uri.UnescapeDataString(payload));
             }
-            if (_retriever == null) return null;
-            var uri = ResolveUrl(url, baseDir ?? _baseDir);
-            return uri == null ? null : _retriever.GetByteArrayByUrl(uri);
+            if (retriever == null) return null;
+            var uri = ResolveUrl(url, baseDir);
+            return uri == null ? null : retriever.GetByteArrayByUrl(uri);
         }
         catch (Exception) { return null; }
     }
@@ -563,6 +566,7 @@ internal sealed class HtmlBuilder
         foreach (var n in root.Descendants().ToList())
         {
             if (n.IsText || n.Tag == null || n.Tag.StartsWith('#') || PdfHtmlTags.Contains(n.Tag) || n.Parent == null) continue;
+            if (InSvg(n)) continue; // svg content is drawn by the SVG renderer
             var parent = n.Parent;
             int at = parent.Children.IndexOf(n);
             if (at < 0) continue;
@@ -570,6 +574,12 @@ internal sealed class HtmlBuilder
             parent.Children.InsertRange(at, n.Children);
             foreach (var c in n.Children) c.Parent = parent;
         }
+    }
+
+    private static bool InSvg(HtmlNode n)
+    {
+        for (var p = n.Parent; p != null; p = p.Parent) if (p.Tag == "svg") return true;
+        return false;
     }
 
     /// <summary>
@@ -1086,8 +1096,9 @@ internal sealed class HtmlBuilder
             case "hr":
                 return new List<IBlockElement> { Hr(st, avail) };
             case "img":
+            case "svg":
             {
-                var img = ImageOf(n, st, inner);
+                var img = n.Tag == "svg" ? SvgImageOf(n, st, inner, inline: false) : ImageOf(n, st, inner);
                 if (img == null) return null;
                 ApplyBox(img, st, avail, image: true);
                 return new List<IBlockElement> { img };
@@ -1350,9 +1361,22 @@ internal sealed class HtmlBuilder
                 ctx.P.Add(new Text("​"));
                 return;
             case "img":
+            case "svg":
             {
-                var img = ImageOf(n, st, avail);
-                if (img != null)
+                var img = n.Tag == "svg" ? SvgImageOf(n, st, avail, inline: true) : ImageOf(n, st, avail);
+                if (img != null && n.Tag == "svg" && HasBoxDecoration(st))
+                {
+                    // borders, padding and background of an inline svg: an atomic inline box around the image
+                    var div = new Div().Add(img);
+                    ApplyBox(div, st, avail);
+                    var ib = new InlineBox(div);
+                    var vab = st.Get("vertical-align");
+                    if (vab is "top" or "text-top") ib.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.TOP);
+                    else if (vab is "bottom" or "text-bottom") ib.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.BOTTOM);
+                    else if (vab == "middle") ib.SetProperty(Property.VERTICAL_ALIGNMENT, VerticalAlignment.MIDDLE);
+                    ctx.P.Add(ib); ctx.HasContent = true; ctx.LastSpace = false;
+                }
+                else if (img != null)
                 {
                     // an inline image's margin box (negative margins too) is what sits on the line, like in a browser
                     float M(string side) => st.Length("margin-" + side, avail) ?? 0;
@@ -1407,7 +1431,6 @@ internal sealed class HtmlBuilder
         }
         switch (n.Tag)
         {
-            case "svg":
             case "canvas":
             case "video":
             case "audio":
@@ -1500,6 +1523,11 @@ internal sealed class HtmlBuilder
         var src = n.Attr("src");
         if (string.IsNullOrEmpty(src)) return null;
         var data = Fetch(src!);
+        if (data != null && Svg.SvgRenderer.LooksLikeSvg(data))
+        {
+            var root = Svg.Converter.SvgConverter.RootOf(Encoding.UTF8.GetString(data));
+            return root == null ? null : SvgImageOf(root, st, avail, inline: true, external: true);
+        }
         if (data == null || !ImageDataFactory.IsSupportedType(data)) return null;
         ImageData id;
         try { id = ImageDataFactory.Create(data); } catch { return null; }
@@ -1527,6 +1555,60 @@ internal sealed class HtmlBuilder
         }
         img.CssCompressible = pctW != null || pctMax;
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
+        if (opacity < 1) img.SetOpacity(opacity);
+        return img;
+    }
+
+    private bool HasBoxDecoration(ComputedStyle st) =>
+        BorderOf(st, "top") != null || BorderOf(st, "right") != null || BorderOf(st, "bottom") != null || BorderOf(st, "left") != null
+        || (st.Length("padding-top") ?? 0) > 0 || (st.Length("padding-right") ?? 0) > 0 || (st.Length("padding-bottom") ?? 0) > 0
+        || (st.Length("padding-left") ?? 0) > 0 || st.Color("background-color") != null;
+
+    /// <summary>
+    /// An SVG (inline &lt;svg&gt; or an .svg file of an &lt;img&gt;) as a vector image: sized like a replaced element (CSS
+    /// width/height, else the width/height attributes, else the viewBox ratio at the container width, else 300×150 px),
+    /// drawn into a form XObject when it is first placed. Inline SVG is styled by the page's style sheets too.
+    /// </summary>
+    private Image? SvgImageOf(HtmlNode svg, ComputedStyle st, float avail, bool inline, bool external = false)
+    {
+        const float px = CssValues.PxToPt;
+        float? Css(string prop, float? basis)
+        {
+            var v = st.Get(prop);
+            if (v == null || v.Trim() == "auto") return null;
+            if (st.Percent(prop) is float pct) return basis is float b ? b * pct / 100f / px : null;
+            return st.Length(prop) is float l ? l / px : null;
+        }
+        float? cw = Css("width", avail), ch = Css("height", null);
+        if (external && svg.Attr("width") is null && svg.Attr("height") is null && Svg.SvgRenderer.ParseViewBox(svg.Attr("viewBox")) is { } evb && cw == null && ch == null)
+        {
+            // an <img> of an svg with only a viewBox: its viewBox size (Chrome uses it as the natural size)
+            cw = evb[2]; ch = evb[3];
+        }
+        var (wPx, hPx) = Svg.SvgRenderer.ResolveSize(svg, cw, ch, avail / px);
+        if (st.Length("max-width", avail) is float mw && wPx * px > mw && wPx > 0) { hPx *= mw / px / wPx; wPx = mw / px; }
+        if (wPx <= 0 || hPx <= 0) return null;
+        var (font, _, _, fallbacks) = FontFor(st);
+        var renderer = new Svg.SvgRenderer(svg, external ? null : _sheets,
+            (fam, b, i) => _fonts.Find(Svg.Converter.SvgConverter.Generic(fam), b, i, out _, out _),
+            fallbacks.Prepend(font).ToList(), url => Fetch(url))
+        {
+            InitialProperties = new Dictionary<string, string>
+            {
+                ["color"] = st.Get("color") ?? "black",
+                ["font-family"] = st.Get("font-family") ?? "serif",
+                ["font-size"] = (st.FontSize / px).ToString(CultureInfo.InvariantCulture) + "px",
+                ["font-weight"] = st.Get("font-weight") ?? "normal",
+                ["font-style"] = st.Get("font-style") ?? "normal",
+            }
+        };
+        if (external && Svg.SvgRenderer.ParseViewBox(svg.Attr("viewBox")) == null && Svg.SvgRenderer.Intrinsic(svg) is { w: float iw, h: float ih })
+            renderer.ViewBoxOverride = new[] { 0f, 0f, iw, ih };
+        var form = new PdfFormXObject(new Rectangle(0, 0, wPx * px, hPx * px));
+        form.Deferred = cv => renderer.Draw(cv, wPx, hPx);
+        var img = new Image(form);
+        img.ScaleAbsolute(wPx * px, hPx * px);
+        float opacity = float.TryParse(st.Get("opacity"), NumberStyles.Float, CultureInfo.InvariantCulture, out var o) ? o : 1;
         if (opacity < 1) img.SetOpacity(opacity);
         return img;
     }

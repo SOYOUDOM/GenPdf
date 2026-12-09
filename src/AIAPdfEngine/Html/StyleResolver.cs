@@ -252,8 +252,8 @@ a:link, a[href] { color: blue }
         }
         if (A("valign") is { } valign) yield return ("vertical-align", valign.ToLowerInvariant());
         if (A("bgcolor") is { } bg) yield return ("background-color", bg);
-        if (A("width") is { } w && n.Tag is "img" or "table" or "td" or "th" or "col" or "hr") yield return ("width", Px(w));
-        if (A("height") is { } h && n.Tag is "img" or "td" or "th" or "tr" or "table") yield return ("height", Px(h));
+        if (A("width") is { } w && n.Tag is "img" or "svg" or "table" or "td" or "th" or "col" or "hr") yield return ("width", Px(w));
+        if (A("height") is { } h && n.Tag is "img" or "svg" or "td" or "th" or "tr" or "table") yield return ("height", Px(h));
         if (n.Tag == "font")
         {
             if (A("color") is { } c) yield return ("color", c);
