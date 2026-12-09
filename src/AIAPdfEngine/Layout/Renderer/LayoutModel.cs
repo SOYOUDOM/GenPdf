@@ -51,6 +51,25 @@ internal sealed class LBlockEnd : LItem
     public LBlockStart Start = null!;
 }
 
+/// <summary>
+/// Start of a box drawn with a transform, a relative offset, a clip and/or an opacity (CSS transform, position: relative,
+/// overflow: hidden, opacity). The box starts at the current position; <see cref="Total"/> is its height.
+/// </summary>
+internal sealed class LEffectStart : LItem
+{
+    public float X, Width, Total;
+    public Transform? Transform;
+    public float Dx, Dy;                // relative offset, y down
+    public bool Clip;
+    public float ClipL, ClipT, ClipR, ClipB;   // clip insets from the border box (borders)
+    public float Opacity = 1;
+}
+
+internal sealed class LEffectEnd : LItem
+{
+    public LEffectStart Start = null!;
+}
+
 internal sealed class LPageBreak : LItem
 {
     public PageSize? Size;
@@ -65,19 +84,22 @@ internal sealed class Deco
     public BackgroundImage? BgImage;
     public Border? Top, Right, Bottom, Left;
     public float Radius;
+    public BoxShadow[]? Shadows;
 
-    public bool HasBackground => Bg != null || BgImage != null;
-    public bool IsEmpty => Bg == null && BgImage == null && Visible(Top) == null && Visible(Right) == null && Visible(Bottom) == null && Visible(Left) == null;
+    public bool HasBackground => Bg != null || BgImage != null || Shadows != null;
+    public bool IsEmpty => Bg == null && BgImage == null && Shadows == null && Visible(Top) == null && Visible(Right) == null && Visible(Bottom) == null && Visible(Left) == null;
     private static Border? Visible(Border? b) => b == null || b.GetWidth() <= 0 ? null : b;
 
     public void DrawBackground(PdfCanvas c, float top, float bottom)
     {
+        if (Shadows != null) DrawShadows(c, top, bottom, inset: false);
         DrawBackgroundColor(c, top, bottom);
         if (BgImage != null && top - bottom > 0)
         {
             float wl = Visible(Left)?.GetWidth() ?? 0, wr = Visible(Right)?.GetWidth() ?? 0, wt = Visible(Top)?.GetWidth() ?? 0, wb = Visible(Bottom)?.GetWidth() ?? 0;
             BgImage.Draw(c, X + wl, bottom + wb, Width - wl - wr, top - bottom - wt - wb, X, bottom, Width, top - bottom);
         }
+        if (Shadows != null) DrawShadows(c, top, bottom, inset: true);
     }
 
     private void DrawBackgroundColor(PdfCanvas c, float top, float bottom)
@@ -89,6 +111,77 @@ internal sealed class Deco
         float x = X - Bg.ExtraLeft, w = Width + Bg.ExtraLeft + Bg.ExtraRight, b = bottom - Bg.ExtraBottom, h = top - bottom + Bg.ExtraTop + Bg.ExtraBottom;
         if (Radius > 0) c.RoundRectangle(x, b, w, h, Radius); else c.Rectangle(x, b, w, h);
         c.Fill().RestoreState();
+    }
+
+    /// <summary>
+    /// Outer shadows (painted last to first, outside the border box only); inset shadows inside the padding box.
+    /// A blur is approximated by stacked translucent rectangles (a Gaussian edge of about blur/2 on each side).
+    /// </summary>
+    private void DrawShadows(PdfCanvas c, float top, float bottom, bool inset)
+    {
+        float h = top - bottom;
+        if (h <= 0) return;
+        for (int i = Shadows!.Length - 1; i >= 0; i--)
+        {
+            var s = Shadows[i];
+            if (s.Opacity <= 0 || s.Inset != inset) continue;
+            c.SaveState();
+            if (!s.Inset)
+            {
+                // clip out the border box: shadows show only outside it (CSS)
+                float big = 10000;
+                c.Rectangle(X - big, bottom - big, Width + 2 * big, h + 2 * big);
+                if (Radius > 0) c.RoundRectangle(X, bottom, Width, h, Radius); else c.Rectangle(X, bottom, Width, h);
+                c.EoClip().EndPath();
+                ShadowRect(c, s, X - s.Spread + s.OffsetX, bottom - s.Spread - s.OffsetY, Width + 2 * s.Spread, h + 2 * s.Spread, Radius > 0 ? Radius + s.Spread : 0);
+            }
+            else
+            {
+                float wl = Visible(Left)?.GetWidth() ?? 0, wr = Visible(Right)?.GetWidth() ?? 0, wt = Visible(Top)?.GetWidth() ?? 0, wb = Visible(Bottom)?.GetWidth() ?? 0;
+                float px = X + wl, py = bottom + wb, pw = Width - wl - wr, ph = h - wt - wb;
+                if (pw <= 0 || ph <= 0) { c.RestoreState(); continue; }
+                c.Rectangle(px, py, pw, ph).Clip().EndPath();
+                // the shadow is the padding box minus the inner (offset, shrunk) box
+                float ix = px + s.Spread + s.OffsetX, iy = py + s.Spread - s.OffsetY, iw = pw - 2 * s.Spread, ih = ph - 2 * s.Spread;
+                int steps = s.Blur > 0 ? Math.Min(12, Math.Max(2, (int)(s.Blur / 0.75f))) : 1;
+                for (int k = 0; k < steps; k++)
+                {
+                    float f = steps == 1 ? 0 : s.Blur * ((float)k / (steps - 1) - 0.5f);
+                    c.SaveState();
+                    c.SetExtGState(new PdfExtGState().SetFillOpacity(s.Opacity / steps));
+                    c.SetFillColor(s.Color);
+                    c.Rectangle(px - 10000, py - 10000, pw + 20000, ph + 20000);
+                    if (iw + 2 * f > 0 && ih + 2 * f > 0) c.Rectangle(ix - f, iy - f, iw + 2 * f, ih + 2 * f);
+                    c.EoFill().RestoreState();
+                }
+            }
+            c.RestoreState();
+        }
+    }
+
+    private static void ShadowRect(PdfCanvas c, BoxShadow s, float x, float y, float w, float h, float r)
+    {
+        if (s.Blur <= 0)
+        {
+            if (s.Opacity < 1) c.SetExtGState(new PdfExtGState().SetFillOpacity(s.Opacity));
+            c.SetFillColor(s.Color);
+            if (w > 0 && h > 0) { if (r > 0) c.RoundRectangle(x, y, w, h, r); else c.Rectangle(x, y, w, h); c.Fill(); }
+            return;
+        }
+        // stacked rectangles from blur/2 outside to blur/2 inside the shadow edge; their alphas add up to a ramp
+        int steps = Math.Min(16, Math.Max(3, (int)(s.Blur / 0.75f)));
+        float a = 1 - (float)Math.Pow(1 - s.Opacity, 1.0 / steps);
+        c.SetExtGState(new PdfExtGState().SetFillOpacity(a));
+        c.SetFillColor(s.Color);
+        for (int k = 0; k < steps; k++)
+        {
+            float e = s.Blur * (0.5f - (k + 0.5f) / steps);
+            float rx = x - e, ry = y - e, rw = w + 2 * e, rh = h + 2 * e;
+            if (rw <= 0 || rh <= 0) continue;
+            float rr = Math.Min(Math.Max(0, r + e) + Math.Max(0, e), Math.Min(rw, rh) / 2);
+            if (rr > 0) c.RoundRectangle(rx, ry, rw, rh, rr); else c.Rectangle(rx, ry, rw, rh);
+            c.Fill();
+        }
     }
 
     /// <summary>Table cells: borders centred on the cell edges so neighbouring cells share one line.</summary>
@@ -127,6 +220,28 @@ internal sealed class DrawContext
     private readonly List<(long key, Action<PdfCanvas> draw)> _under = new();
     private long _seq;
 
+    /// <summary>Active effect scopes (transform/clip/opacity), outermost first; replayed for deferred under-content.</summary>
+    private readonly List<(Action<PdfCanvas> apply, AffineTransform m)> _scopes = new();
+    /// <summary>Current transformation of the drawing (identity outside effect scopes), for link annotations.</summary>
+    public AffineTransform Matrix { get; private set; } = AffineTransform.Identity;
+
+    public void PushScope(Action<PdfCanvas> apply, AffineTransform m)
+    {
+        Canvas.SaveState();
+        apply(Canvas);
+        _scopes.Add((apply, m));
+        Matrix = m.Multiply(Matrix);
+    }
+
+    public void PopScope()
+    {
+        if (_scopes.Count == 0) return;
+        Canvas.RestoreState();
+        _scopes.RemoveAt(_scopes.Count - 1);
+        Matrix = AffineTransform.Identity;
+        foreach (var (_, m) in _scopes) Matrix = m.Multiply(Matrix);
+    }
+
     /// <summary>When set (HTML), the top of the page area: text baselines are painted on whole CSS pixels below it (Chrome).</summary>
     public float SnapTop = float.NaN;
 
@@ -136,7 +251,18 @@ internal sealed class DrawContext
     public float SnapY(float y) => float.IsNaN(SnapTop) ? y : SnapTop - MathF.Round((SnapTop - y) / 0.75f, MidpointRounding.AwayFromZero) * 0.75f;
 
     public long NextKey() => ++_seq;
-    public void AddUnder(long key, Action<PdfCanvas> a) => _under.Add((key, a));
+    public void AddUnder(long key, Action<PdfCanvas> a)
+    {
+        if (_scopes.Count == 0) { _under.Add((key, a)); return; }
+        var scopes = _scopes.Select(sc => sc.apply).ToArray();
+        _under.Add((key, c =>
+        {
+            c.SaveState();
+            foreach (var ap in scopes) ap(c);
+            a(c);
+            c.RestoreState();
+        }));
+    }
 
     /// <summary>Writes the deferred backgrounds (of blocks split across pages) under the page content.</summary>
     public void FlushUnder()
@@ -150,13 +276,21 @@ internal sealed class DrawContext
     public void AddLink(Rectangle rect, PdfAction action)
     {
         if (Page == null) return;
+        if (Matrix != AffineTransform.Identity)
+        {
+            var pts = new[] { Matrix.Transform(rect.GetX(), rect.GetY()), Matrix.Transform(rect.GetRight(), rect.GetY()),
+                Matrix.Transform(rect.GetX(), rect.GetTop()), Matrix.Transform(rect.GetRight(), rect.GetTop()) };
+            double x0 = pts.Min(p => p.x), y0 = pts.Min(p => p.y), x1 = pts.Max(p => p.x), y1 = pts.Max(p => p.y);
+            rect = new Rectangle((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0));
+        }
         Page.AddAnnotation(new Kernel.Pdf.Annot.PdfLinkAnnotation(rect).SetAction(action));
     }
 
     public void AddDestination(string name, float x, float y)
     {
         if (Page == null) return;
-        Pdf.AddNamedDestination(name, PdfExplicitDestination.CreateXYZ(Page, x, y, 0).GetPdfObject());
+        var (tx, ty) = Matrix.Transform(x, y);
+        Pdf.AddNamedDestination(name, PdfExplicitDestination.CreateXYZ(Page, (float)tx, (float)ty, 0).GetPdfObject());
     }
 }
 
@@ -172,8 +306,15 @@ internal sealed class Paginator
         public long Key;
     }
 
+    private sealed class EffectOpen
+    {
+        public LEffectStart Start = null!;
+        public float BoxTop;    // y of the box top on the current page (above the page for continuations)
+    }
+
     public DrawContext Ctx;
     public float Top, Bottom, Y;
+    private readonly List<object> _scopes = new();   // Open and EffectOpen, outermost first
     private readonly Func<PageSize?, bool, (DrawContext ctx, float top, float bottom)>? _newPage;
     private readonly List<Open> _open = new();
 
@@ -209,6 +350,22 @@ internal sealed class Paginator
                         s.Deco.DrawBackground(Ctx.Canvas, Y, Y - s.Total);
                     }
                     _open.Add(o);
+                    _scopes.Add(o);
+                    break;
+                }
+                case LEffectStart es:
+                {
+                    var eo = new EffectOpen { Start = es, BoxTop = Y };
+                    ApplyEffect(eo);
+                    _scopes.Add(eo);
+                    break;
+                }
+                case LEffectEnd ee:
+                {
+                    int idx = _scopes.FindLastIndex(x => x is EffectOpen eo && ReferenceEquals(eo.Start, ee.Start));
+                    if (idx < 0) break;
+                    Ctx.PopScope();
+                    _scopes.RemoveAt(idx);
                     break;
                 }
                 case LBlockEnd e:
@@ -216,6 +373,7 @@ internal sealed class Paginator
                     int idx = _open.FindLastIndex(x => ReferenceEquals(x.Start, e.Start));
                     if (idx < 0) break;
                     CloseSegment(_open[idx], last: true);
+                    _scopes.Remove(_open[idx]);
                     _open.RemoveAt(idx);
                     break;
                 }
@@ -298,13 +456,50 @@ internal sealed class Paginator
     public void Break(PageSize? size, bool toLast)
     {
         if (_newPage == null) return;
-        foreach (var o in _open) CloseSegment(o, last: false);
+        float breakY = Y;
+        for (int i = _scopes.Count - 1; i >= 0; i--)
+        {
+            if (_scopes[i] is Open o) CloseSegment(o, last: false);
+            else Ctx.PopScope();
+        }
         Ctx.FlushUnder();
         (Ctx, Top, Bottom) = _newPage(size, toLast);
         Y = Top;
         _keepTopMargins = false;
-        foreach (var o in _open) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = Ctx.NextKey(); }
+        foreach (var sc in _scopes)
+        {
+            if (sc is Open o) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = Ctx.NextKey(); }
+            else if (sc is EffectOpen eo) { eo.BoxTop = Top + (eo.BoxTop - breakY); ApplyEffect(eo); }
+        }
     }
 
     public void Finish() => Ctx.FlushUnder();
+
+    /// <summary>Opens the graphics state of an effect box whose top is at <c>eo.BoxTop</c> on the current page.</summary>
+    private void ApplyEffect(EffectOpen eo)
+    {
+        var e = eo.Start;
+        float top = eo.BoxTop, h = e.Total;
+        var m = AffineTransform.Translate(e.Dx, -e.Dy);
+        if (e.Transform != null)
+        {
+            // CSS matrix (y down) about the origin -> PDF (y up): flip, transform, flip back
+            float ox = e.X + e.Transform.OriginX.Resolve(e.Width), oy = top - e.Transform.OriginY.Resolve(h);
+            var t = e.Transform.Matrix(e.Width, h);
+            var pdf = new AffineTransform(t.A, -t.B, -t.C, t.D, t.E, -t.F);
+            m = AffineTransform.Translate(-ox, -oy).Multiply(pdf).Multiply(AffineTransform.Translate(ox, oy)).Multiply(m);
+        }
+        bool identity = m == AffineTransform.Identity;
+        Ctx.PushScope(c =>
+        {
+            if (!identity) c.ConcatMatrix(m);
+            if (e.Clip)
+            {
+                float x0 = e.X + e.ClipL, w = e.Width - e.ClipL - e.ClipR;
+                float y1 = top - e.ClipT, y0 = top - h + e.ClipB;
+                c.Rectangle(x0, y0, Math.Max(0, w), Math.Max(0, y1 - y0)).Clip().EndPath();
+            }
+            if (e.Opacity < 1) c.SetExtGState(new PdfExtGState().SetFillOpacity(e.Opacity).SetStrokeOpacity(e.Opacity));
+        }, m);
+    }
 }

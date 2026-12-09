@@ -65,7 +65,7 @@ internal static class LayoutEngine
     public static List<LItem> LayoutBlock(IElement el, Ctx parent, float x, float width)
     {
         var c = parent.Child(el);
-        return el switch
+        return WithEffects(el, c, x, width, el switch
         {
             Paragraph p => LayoutParagraph(p, c, x, width),
             Table t => LayoutTable(t, c, x, width),
@@ -77,7 +77,45 @@ internal static class LayoutEngine
             AreaBreak ab => new List<LItem> { new LPageBreak { Size = ab.PageSize, ToLast = ab.Type == AreaBreakType.LAST_PAGE } },
             Cell cell => Frame(c, x, width, (ix, iw) => LayoutChildren(cell.Children, c, ix, iw)),
             _ => new List<LItem>()
-        };
+        });
+    }
+
+    /// <summary>
+    /// Wraps the border box of a laid-out block (its items without the leading/trailing margin spacers) in effect items
+    /// when it has a transform, a relative offset, overflow clipping or (containers) an opacity.
+    /// </summary>
+    internal static List<LItem> WithEffects(IPropertyContainer el, Ctx c, float x, float width, List<LItem> items)
+    {
+        var tr = c.Own(Property.TRANSFORM) as Transform;
+        float dx = 0, dy = 0;
+        if (c.Own(Property.POSITION) is int pos && pos == LayoutPosition.RELATIVE)
+        {
+            if (c.Own(Property.LEFT) is float l) dx = l; else if (c.Own(Property.RIGHT) is float r) dx = -r;
+            if (c.Own(Property.TOP) is float t) dy = t; else if (c.Own(Property.BOTTOM) is float b) dy = -b;
+        }
+        bool clip = (c.Own(Property.OVERFLOW_X) is OverflowPropertyValue.HIDDEN || c.Own(Property.OVERFLOW_Y) is OverflowPropertyValue.HIDDEN);
+        // an image applies its own opacity
+        float opacity = el is Image ? 1 : c.OwnF(Property.OPACITY, 1);
+        if (tr == null && dx == 0 && dy == 0 && !clip && opacity >= 1) return items;
+        if (items.Count == 0) return items;
+
+        int first = 0, last = items.Count - 1;
+        while (first <= last && items[first] is LRow { Spacer: true, Collapsible: true }) first++;
+        while (last >= first && items[last] is LRow { Spacer: true, Collapsible: true }) last--;
+        if (first > last) return items;
+        var box = items.Skip(first).Take(last - first + 1).ToList();
+        var bs = box.OfType<LBlockStart>().FirstOrDefault();
+        float bx = x + c.OwnF(Property.MARGIN_LEFT), bw = width - c.OwnF(Property.MARGIN_LEFT) - c.OwnF(Property.MARGIN_RIGHT);
+        if (bs?.Deco != null) { bx = bs.Deco.X; bw = bs.Deco.Width; }
+        else if (bs != null) bx = bs.X;
+        var es = new LEffectStart { X = bx, Width = bw, Total = Height(box), Transform = tr, Dx = dx, Dy = dy, Clip = clip, Opacity = opacity };
+        var res = new List<LItem>(items.Count + 2);
+        res.AddRange(items.Take(first));
+        res.Add(es);
+        res.AddRange(box);
+        res.Add(new LEffectEnd { Start = es });
+        res.AddRange(items.Skip(last + 1));
+        return res;
     }
 
     /// <summary>
@@ -160,10 +198,19 @@ internal static class LayoutEngine
         float contentH = Height(inner);
         float frameH = wt + pt + contentH + pb + wb;
         float minH = Math.Max(c.OwnF(Property.MIN_HEIGHT), c.OwnF(Property.HEIGHT));
+        // max-height (border box): content that does not fit overflows the box (drawn, or clipped by overflow: hidden)
+        if (c.Own(Property.MAX_HEIGHT) is float maxH && frameH > maxH + 0.01f && maxH >= minH)
+        {
+            float room = Math.Max(0, maxH - wt - pt - pb - wb);
+            var all = inner;
+            inner = new List<LItem> { new LRow { Height = room, Draw = (ctx, top) => new Paginator(ctx, top, -100000, null).Place(all) } };
+            contentH = room;
+            frameH = wt + pt + contentH + pb + wb;
+        }
         float filler = minH > frameH ? minH - frameH : 0;
 
         var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = bt, Bottom = bb, Left = bl, Right = br,
-            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0 };
+            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
         var start = new LBlockStart { Deco = deco.IsEmpty ? null : deco, KeepTogether = c.Own(Property.KEEP_TOGETHER) is true,
             Destination = c.Own(Property.DESTINATION) as string, X = boxX };
         var items = new List<LItem>();
@@ -181,6 +228,7 @@ internal static class LayoutEngine
     }
 
     internal static float Height(IEnumerable<LItem> items) => items.OfType<LRow>().Sum(r => r.Height);
+
 
     /// <summary>Fills LBlockStart.Total for every block in the list.</summary>
     internal static void ComputeTotals(List<LItem> items)
@@ -1512,7 +1560,7 @@ internal static class LayoutEngine
         var bg = c.Own(Property.BACKGROUND) as Background;
         var deco = new Deco { X = x, Width = w, Bg = bg, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = c.Own(Property.BORDER_TOP) as Border, Bottom = c.Own(Property.BORDER_BOTTOM) as Border,
             Left = c.Own(Property.BORDER_LEFT) as Border, Right = c.Own(Property.BORDER_RIGHT) as Border,
-            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0 };
+            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
         deco.DrawBackground(ctx.Canvas, top, bottom);
         float innerH = top - bottom - L.PT - L.PB - L.BT - L.BB;
         float offset = 0;

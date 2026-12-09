@@ -1981,9 +1981,151 @@ internal sealed class HtmlBuilder
         }
         if (st.Get("page-break-inside") == "avoid") el.SetKeepTogether(true);
         if (st.Get("page-break-after") == "avoid") el.SetKeepWithNext(true);
+        ApplyEffects(el, st, avail, image, table);
         // ids become named destinations (targets for <a href="#id">)
         var id = _currentId(st);
         if (id != null) el.SetDestination(id);
+    }
+
+    /// <summary>CSS transform, position: relative offsets, overflow clipping, max-height, box-shadow and opacity of a block.</summary>
+    private void ApplyEffects<T>(T el, ComputedStyle st, float avail, bool image, bool table) where T : ElementPropertyContainer<T>
+    {
+        if (!image && float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var op) && op < 1)
+            el.SetOpacity(Math.Max(0, op));
+        if (st.Get("position") == "relative")
+        {
+            float? L = OffsetOf(st, "left", avail), R = OffsetOf(st, "right", avail), Tp = OffsetOf(st, "top", null), B = OffsetOf(st, "bottom", null);
+            if (L != null || R != null || Tp != null || B != null)
+            {
+                el.SetProperty(Property.POSITION, LayoutPosition.RELATIVE);
+                if (L != null) el.SetProperty(Property.LEFT, L.Value); else if (R != null) el.SetProperty(Property.RIGHT, R.Value);
+                if (Tp != null) el.SetProperty(Property.TOP, Tp.Value); else if (B != null) el.SetProperty(Property.BOTTOM, B.Value);
+            }
+        }
+        // pdfHTML 5 has no transform-origin (always the centre of the box)
+        if (TransformOf(st, origin: !_props.PdfHtml) is { } tr) el.SetTransform(tr);
+        string ov(string axis) => (st.Get("overflow-" + axis) ?? st.Get("overflow") ?? "visible").Trim().ToLowerInvariant().Split(' ')[0];
+        bool clip = !image && (ov("x") is "hidden" or "clip" or "scroll" or "auto" || ov("y") is "hidden" or "clip" or "scroll" or "auto");
+        if (clip) el.SetOverflow(OverflowPropertyValue.HIDDEN);
+        if (!image && !table)
+        {
+            float pad = (st.Length("padding-top", avail) ?? 0) + (st.Length("padding-bottom", avail) ?? 0);
+            if ((st.Get("box-sizing") ?? "").Trim().ToLowerInvariant() == "border-box") pad = 0;
+            else pad += (BorderOf(st, "top")?.GetWidth() ?? 0) + (BorderOf(st, "bottom")?.GetWidth() ?? 0);
+            float? max = st.Length("max-height");
+            // a fixed height is also the most the box grows: content that does not fit overflows (or is clipped)
+            if (st.Get("height") is { } hv && hv != "auto" && st.Length("height") is float h) max = max == null ? h : Math.Min(max.Value, h);
+            if (max != null) el.SetMaxHeight(max.Value + pad);
+        }
+        if (BoxShadowsOf(st) is { } shadows) el.SetBoxShadow(shadows);
+    }
+
+    private static float? OffsetOf(ComputedStyle st, string side, float? pctBase)
+    {
+        var v = st.Get(side);
+        if (v == null || v.Trim() == "auto") return null;
+        return st.Length(side, pctBase);
+    }
+
+    /// <summary>Parses CSS transform functions (2D) and transform-origin.</summary>
+    private static Transform? TransformOf(ComputedStyle st, bool origin)
+    {
+        var v = st.Get("transform")?.Trim();
+        if (string.IsNullOrEmpty(v) || v == "none") return null;
+        var tr = new Transform();
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(v!, @"([a-zA-Z0-9]+)\(([^()]*)\)"))
+        {
+            string fn = m.Groups[1].Value.ToLowerInvariant();
+            var args = m.Groups[2].Value.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(a => a.Trim()).ToList();
+            float Num(int i, float def) => i < args.Count && float.TryParse(args[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f) ? f : def;
+            UnitValue Len(int i)
+            {
+                if (i >= args.Count) return UnitValue.CreatePointValue(0);
+                var l = CssValues.Length(args[i], st.FontSize, st.RootFontSize, out var pct);
+                return pct != null ? UnitValue.CreatePercentValue(pct.Value) : UnitValue.CreatePointValue(l ?? 0);
+            }
+            float Ang(int i)
+            {
+                if (i >= args.Count) return 0;
+                var a = args[i].ToLowerInvariant();
+                double n(string suffix) => double.TryParse(a.Substring(0, a.Length - suffix.Length), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+                if (a.EndsWith("deg")) return (float)(n("deg") * Math.PI / 180);
+                if (a.EndsWith("grad")) return (float)(n("grad") * Math.PI / 200);
+                if (a.EndsWith("rad")) return (float)n("rad");
+                if (a.EndsWith("turn")) return (float)(n("turn") * 2 * Math.PI);
+                return (float)(n("") * Math.PI / 180);
+            }
+            var zero = UnitValue.CreatePointValue(0);
+            Transform.SingleTransform? t = fn switch
+            {
+                "matrix" when args.Count >= 6 => new(Num(0, 1), Num(1, 0), Num(2, 0), Num(3, 1), UnitValue.CreatePointValue(Num(4, 0) * 0.75f), UnitValue.CreatePointValue(Num(5, 0) * 0.75f)),
+                "translate" => new(1, 0, 0, 1, Len(0), args.Count > 1 ? Len(1) : zero),
+                "translatex" => new(1, 0, 0, 1, Len(0), zero),
+                "translatey" => new(1, 0, 0, 1, zero, Len(0)),
+                "scale" => new(Num(0, 1), 0, 0, args.Count > 1 ? Num(1, 1) : Num(0, 1), zero, zero),
+                "scalex" => new(Num(0, 1), 0, 0, 1, zero, zero),
+                "scaley" => new(1, 0, 0, Num(0, 1), zero, zero),
+                "rotate" or "rotatez" => new((float)Math.Cos(Ang(0)), (float)Math.Sin(Ang(0)), -(float)Math.Sin(Ang(0)), (float)Math.Cos(Ang(0)), zero, zero),
+                "skew" => new(1, (float)Math.Tan(Ang(1)), (float)Math.Tan(Ang(0)), 1, zero, zero),
+                "skewx" => new(1, 0, (float)Math.Tan(Ang(0)), 1, zero, zero),
+                "skewy" => new(1, (float)Math.Tan(Ang(0)), 0, 1, zero, zero),
+                _ => null
+            };
+            if (t != null) tr.AddSingleTransform(t);
+        }
+        if (tr.Items.Count == 0) return null;
+        if (origin && st.Get("transform-origin") is { } originValue)
+        {
+            var parts = CssValues.Tokens(originValue);
+            UnitValue? ox = null, oy = null;
+            foreach (var p in parts.Take(2))
+            {
+                switch (p.ToLowerInvariant())
+                {
+                    case "left": ox = UnitValue.CreatePercentValue(0); break;
+                    case "right": ox = UnitValue.CreatePercentValue(100); break;
+                    case "top": oy = UnitValue.CreatePercentValue(0); break;
+                    case "bottom": oy = UnitValue.CreatePercentValue(100); break;
+                    case "center": if (ox == null) ox = UnitValue.CreatePercentValue(50); else oy = UnitValue.CreatePercentValue(50); break;
+                    default:
+                    {
+                        var l = CssValues.Length(p, st.FontSize, st.RootFontSize, out var pct);
+                        var u = pct != null ? UnitValue.CreatePercentValue(pct.Value) : UnitValue.CreatePointValue(l ?? 0);
+                        if (ox == null) ox = u; else oy = u;
+                        break;
+                    }
+                }
+            }
+            tr.SetOrigin(ox ?? UnitValue.CreatePercentValue(50), oy ?? UnitValue.CreatePercentValue(50));
+        }
+        return tr;
+    }
+
+    /// <summary>Parses CSS box-shadow: [inset] x y [blur [spread]] [color], comma separated.</summary>
+    private static BoxShadow[]? BoxShadowsOf(ComputedStyle st)
+    {
+        var v = st.Get("box-shadow")?.Trim();
+        if (string.IsNullOrEmpty(v) || v == "none") return null;
+        var list = new List<BoxShadow>();
+        foreach (var part in CssParser.SplitTopLevel(v!, ','))
+        {
+            bool inset = false;
+            var lens = new List<float>();
+            Color color = ColorConstants.BLACK; float alpha = 1;
+            bool ok = true;
+            foreach (var tok in CssValues.Tokens(part))
+            {
+                if (tok.Equals("inset", StringComparison.OrdinalIgnoreCase)) { inset = true; continue; }
+                var l = CssValues.Length(tok, st.FontSize, st.RootFontSize, out var pct);
+                if (l != null && pct == null) { lens.Add(l.Value); continue; }
+                if (CssValues.ParseColor(tok, out var a) is { } c) { color = c; alpha = a; continue; }
+                ok = false;
+            }
+            // CSS needs at least the two offsets ("box-shadow: 0" is invalid and ignored)
+            if (!ok || lens.Count < 2 || lens.Count > 4) return null;
+            list.Add(new BoxShadow(color, lens[0], lens[1], lens.Count > 2 ? lens[2] : 0, lens.Count > 3 ? lens[3] : 0, inset, alpha));
+        }
+        return list.Count == 0 ? null : list.ToArray();
     }
 
     private string? _currentId(ComputedStyle st) => _nodeOf.TryGetValue(st, out var n) && n.Id.Length > 0 ? n.Id : null;

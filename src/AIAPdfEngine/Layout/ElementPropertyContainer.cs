@@ -132,6 +132,22 @@ public abstract class ElementPropertyContainer<T> : IPropertyContainer where T :
     public T SetFixedPosition(float left, float bottom, float width) => SetFixedPosition(0, left, bottom, width);
     public T SetFixedPosition(int pageNumber, float left, float bottom, UnitValue width) =>
         SetProperty(Property.FIXED_POSITION, new FixedPosition(pageNumber, left, bottom, width));
+    /// <summary>
+    /// CSS <c>position: relative</c>: the element is drawn shifted by the offsets (left/top win over right/bottom)
+    /// without changing the layout of anything else.
+    /// </summary>
+    public T SetRelativePosition(float left, float top, float right, float bottom)
+    {
+        SetProperty(Property.POSITION, LayoutPosition.RELATIVE);
+        SetProperty(Property.LEFT, left); SetProperty(Property.TOP, top); SetProperty(Property.RIGHT, right);
+        return SetProperty(Property.BOTTOM, bottom);
+    }
+    /// <summary>Transforms the element's box when it is drawn (rotation, scale, skew, translation – CSS <c>transform</c>).</summary>
+    public T SetTransform(Transform transform) => SetProperty(Property.TRANSFORM, transform);
+    /// <summary>Clips content that does not fit the padding box (HIDDEN) – CSS <c>overflow</c>.</summary>
+    public T SetOverflow(OverflowPropertyValue overflow) { SetProperty(Property.OVERFLOW_X, overflow); return SetProperty(Property.OVERFLOW_Y, overflow); }
+    /// <summary>Shadows painted below the box (CSS <c>box-shadow</c>).</summary>
+    public T SetBoxShadow(params BoxShadow[] shadows) => SetProperty(Property.BOX_SHADOW, shadows);
 }
 
 /// <summary>A reusable set of properties, applied with AddStyle().</summary>

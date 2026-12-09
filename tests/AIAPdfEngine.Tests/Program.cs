@@ -783,6 +783,20 @@ void Near((float X, float Y) got, float x, float y, string what) =>
 AIAPdfEngine.Html.ConverterProperties PdfHtmlProps() => new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.PdfHtml)
     .SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false));
 
+Test("HTML: position:relative offsets, transform, overflow clip and fixed height (pdfHTML 5.0.2 output)", () =>
+{
+    var b = Html("<body style='font:12px Helvetica'><p>A1</p><div style='position:relative;left:30px;top:20px'>REL</div>" +
+                 "<div style='transform:translate(40px,10px)'>TRX</div><div style='height:20px;overflow:hidden'>L1<br>L2<br>L3</div>" +
+                 "<div style='height:15px'>H1<br>H2</div><p>END</p><div style='box-shadow:2px 2px 4px #000;opacity:.5'>SH</div></body>", PdfHtmlProps());
+    Near(TextAt(b, "REL"), 58.5f, 754.72f, "relative offset");
+    Near(TextAt(b, "TRX"), 66, 751.87f, "translate");
+    Near(TextAt(b, "END"), 36, 713.77f, "after the fixed-height boxes (content overflows them)");
+    using var d = new PdfDocument(new PdfReader(b));
+    var content = System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes());
+    Assert(System.Text.RegularExpressions.Regex.IsMatch(content, @"re\s+W\s+n"), "overflow:hidden clip");
+    Assert(content.Contains(" f*") || content.Contains("gs"), "shadow / opacity drawn");
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

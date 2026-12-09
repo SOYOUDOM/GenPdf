@@ -1,4 +1,5 @@
 using AIAPdfEngine.Kernel.Colors;
+using AIAPdfEngine.Kernel.Geom;
 using AIAPdfEngine.Kernel.Pdf.Canvas;
 
 namespace AIAPdfEngine.Layout.Properties
@@ -27,7 +28,84 @@ namespace AIAPdfEngine.Layout.Properties
         /// <summary>Space before / after a <see cref="Element.Text"/> on its line (the start / end margin + border + padding of an inline box, e.g. an HTML span).</summary>
         INLINE_START_SPACING, INLINE_END_SPACING,
         /// <summary>A <see cref="BackgroundImage"/> drawn over the background colour of a block or cell.</summary>
-        BACKGROUND_IMAGE
+        BACKGROUND_IMAGE,
+        /// <summary>A <see cref="Properties.Transform"/> applied to the element's box (CSS <c>transform</c>).</summary>
+        TRANSFORM,
+        /// <summary><see cref="OverflowPropertyValue"/>: HIDDEN clips the content to the padding box (CSS <c>overflow</c>).</summary>
+        OVERFLOW_X, OVERFLOW_Y,
+        /// <summary>An array of <see cref="BoxShadow"/>, painted below the background (CSS <c>box-shadow</c>).</summary>
+        BOX_SHADOW,
+        /// <summary><see cref="LayoutPosition"/> constant (int) with the offsets <see cref="TOP"/>/<see cref="LEFT"/>/<see cref="RIGHT"/>/<see cref="BOTTOM"/> (float points).</summary>
+        POSITION, TOP, LEFT, RIGHT, BOTTOM,
+        /// <summary>Stacking order of positioned elements (int, CSS <c>z-index</c>).</summary>
+        Z_INDEX
+    }
+
+    /// <summary>Positioning schemes (iText <c>LayoutPosition</c>).</summary>
+    public static class LayoutPosition
+    {
+        public const int STATIC = 1, RELATIVE = 2, ABSOLUTE = 3, FIXED = 4;
+    }
+
+    /// <summary>What happens to content that does not fit the box (CSS <c>overflow</c>).</summary>
+    public enum OverflowPropertyValue { FIT, VISIBLE, HIDDEN }
+
+    /// <summary>
+    /// A 2D transform of an element's box (CSS <c>transform</c>): a list of single transforms applied right to left like
+    /// CSS, around <see cref="SetOrigin"/> (default the centre of the border box). Coordinates are CSS-like (y down).
+    /// </summary>
+    public sealed class Transform
+    {
+        internal readonly List<SingleTransform> Items = new();
+        internal UnitValue OriginX { get; private set; } = UnitValue.CreatePercentValue(50);
+        internal UnitValue OriginY { get; private set; } = UnitValue.CreatePercentValue(50);
+        public Transform(int length) { }
+        public Transform() { }
+        public void AddSingleTransform(SingleTransform t) => Items.Add(t);
+        public IList<SingleTransform> GetMultipleTransform() => Items;
+        /// <summary>The fixed point of the transform, relative to the top left of the border box (CSS <c>transform-origin</c>).</summary>
+        public Transform SetOrigin(UnitValue x, UnitValue y) { OriginX = x; OriginY = y; return this; }
+
+        /// <summary>Matrix in y-down coordinates relative to the origin, for a box of the given size.</summary>
+        internal AffineTransform Matrix(float w, float h)
+        {
+            var m = AffineTransform.Identity;
+            // CSS: transform: f1 f2 = f1 * f2 applied to points, i.e. f2 first
+            for (int i = Items.Count - 1; i >= 0; i--)
+            {
+                var t = Items[i];
+                m = m.Multiply(new AffineTransform(t.A, t.B, t.C, t.D, t.Tx.Resolve(w), t.Ty.Resolve(h)));
+            }
+            return m;
+        }
+
+        public sealed class SingleTransform
+        {
+            internal float A, B, C, D;
+            internal UnitValue Tx, Ty;
+            public SingleTransform() : this(1, 0, 0, 1, UnitValue.CreatePointValue(0), UnitValue.CreatePointValue(0)) { }
+            /// <summary>Matrix [a b c d tx ty] like CSS <c>matrix()</c>; percentages of tx/ty refer to the box width/height.</summary>
+            public SingleTransform(float a, float b, float c, float d, UnitValue tx, UnitValue ty) { A = a; B = b; C = c; D = d; Tx = tx; Ty = ty; }
+            public float[] GetFloats() => new[] { A, B, C, D };
+            public UnitValue[] GetUnitValues() => new[] { Tx, Ty };
+        }
+    }
+
+    /// <summary>A CSS <c>box-shadow</c>.</summary>
+    public sealed class BoxShadow
+    {
+        public Color Color { get; }
+        public float Opacity { get; }
+        public float OffsetX { get; }
+        public float OffsetY { get; }
+        public float Blur { get; }
+        public float Spread { get; }
+        public bool Inset { get; }
+        /// <param name="offsetY">positive = down (CSS)</param>
+        public BoxShadow(Color color, float offsetX, float offsetY, float blur = 0, float spread = 0, bool inset = false, float opacity = 1)
+        {
+            Color = color; OffsetX = offsetX; OffsetY = offsetY; Blur = Math.Max(0, blur); Spread = spread; Inset = inset; Opacity = opacity;
+        }
     }
 
     internal static class PropertyInfo
