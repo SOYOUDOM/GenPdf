@@ -100,6 +100,8 @@ public class Div : BlockElement<Div>
     internal bool ContainingBlock;
     /// <summary>CSS display: flow-root (or another reason to start a block formatting context).</summary>
     internal bool FlowRoot;
+    /// <summary>CSS multi-column layout (columns, column-gap, column-rule).</summary>
+    internal ColumnSettings? Columns;
     public Div Add(IBlockElement element) { Children.Add(element); return this; }
     public Div Add(Image image) { Children.Add(image); return this; }
     public Div Add(AreaBreak areaBreak) { Children.Add(areaBreak); return this; }
@@ -428,4 +430,17 @@ internal sealed class GridContainer : BlockElement<GridContainer>
     public float RowGap, ColumnGap;
     public string JustifyItems = "stretch", AlignItems = "stretch";
     public GridContainer Add(GridItem item) { Items.Add(item); Children.Add(item.El); return this; }
+}
+
+/// <summary>Multi-column layout of a block: column count and/or width, gap and rule.</summary>
+internal sealed class ColumnSettings
+{
+    public int? Count;
+    public float? Width;
+    public float Gap;
+    public Borders.Border? Rule;
+    /// <summary>column-fill: balance (default) or auto (fill columns in order).</summary>
+    public bool Balance = true;
+    /// <summary>Margins at the top of a column are kept after a column break (pdfHTML).</summary>
+    public bool KeepMargins;
 }

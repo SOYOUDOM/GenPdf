@@ -852,6 +852,15 @@ Test("HTML: flexbox (grow, wrap, justify, auto margins, column) and grid (fr, sp
     Assert(Close("7", 144.75f, 311.67f), "repeat(auto-fill, minmax()): " + TextAt(b, "7"));
 });
 
+Test("HTML: multi-column (columns, column-width, gap, balancing, BFC) like Chrome", () =>
+{
+    var b = Html("<!DOCTYPE html><html><head><style>body{font:12px/1.4 Arial,Helvetica,sans-serif}.c3{columns:3;column-gap:24px;column-rule:1px solid #999}.cw{column-width:150px;column-gap:12px;background:#f5f5f5;padding:6px}h4{margin:0 0 4px}</style></head><body><div class=\"c3\"><h4>Terms</h4><p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.</p><p>Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p><p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p><p>Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</p></div><p>After the columns.</p><div class=\"cw\">Inline text in width-based columns. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.</div></body></html>");
+    bool Close(string t, float x, float y) { var p = TextAt(b, t); return Math.Abs(p.X - x) < 0.6f && Math.Abs(p.Y - y) < 0.6f; }
+    Assert(Close("aliqua.", 33.75f, 739.92f) && Close("exercitation ullamco", 215.75f, 786.42f) && Close("fugiat nulla", 397.75f, 799.17f), "balanced 3 columns: " + TextAt(b, "fugiat nulla"));
+    Assert(Close("After the columns.", 33.75f, 716.67f), "balanced height: " + TextAt(b, "After the columns."));
+    Assert(Close("adipiscing elit. Sed do", 170.25f, 690.42f) && Close("ullamco laboris.", 302.25f, 664.92f), "column-width: " + TextAt(b, "ullamco laboris."));
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

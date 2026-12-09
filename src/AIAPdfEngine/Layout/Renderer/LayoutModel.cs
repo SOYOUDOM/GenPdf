@@ -412,6 +412,12 @@ internal sealed class Paginator
 
     public DrawContext Ctx;
     public float Top, Bottom, Y;
+    /// <summary>Only computes the breaks (nothing is drawn): used to balance columns.</summary>
+    public bool DryRun;
+    /// <summary>Lines break between columns without orphans/widows control (Chrome's multi-column layout).</summary>
+    public bool IgnoreLineGroups;
+    /// <summary>Keep collapsible margins at the top of a page/column after an automatic break (pdfHTML columns).</summary>
+    public bool KeepMarginsAtBreaks;
     private readonly List<object> _scopes = new();   // Open and EffectOpen, outermost first
     private readonly Func<PageSize?, bool, (DrawContext ctx, float top, float bottom)>? _newPage;
     private readonly List<Open> _open = new();
@@ -425,6 +431,7 @@ internal sealed class Paginator
     // CSS fragmentation (and Chrome): margins at the top of a page are truncated after an unforced break only; at the
     // start of the document and after a forced break (AreaBreak, CSS break-before: page) they are kept
     private bool _keepTopMargins = true;
+    private float _spacerBefore;
     public bool Static => _newPage == null;
 
     public void Place(IList<LItem> items)
@@ -440,9 +447,9 @@ internal sealed class Paginator
                         float need = s.KeepHeight >= 0 ? s.KeepHeight : s.Total;
                         if (need > Y - Bottom + 0.01f && need <= Top - Bottom) Break(null, false);
                     }
-                    if (s.Destination != null) Ctx.AddDestination(s.Destination, s.X, Y);
-                    var o = new Open { Start = s, SegTop = Y, Key = Ctx.NextKey() };
-                    if (s.Deco != null && s.Deco.HasBackground && (Static || s.Total <= Y - Bottom + 0.01f))
+                    if (s.Destination != null && !DryRun) Ctx.AddDestination(s.Destination, s.X, Y);
+                    var o = new Open { Start = s, SegTop = Y, Key = DryRun ? 0 : Ctx.NextKey() };
+                    if (!DryRun && s.Deco != null && s.Deco.HasBackground && (Static || s.Total <= Y - Bottom + 0.01f))
                     {
                         o.Eager = true;
                         s.Deco.DrawBackground(Ctx.Canvas, Y, Y - s.Total);
@@ -454,7 +461,7 @@ internal sealed class Paginator
                 case LEffectStart es:
                 {
                     var eo = new EffectOpen { Start = es, BoxTop = Y };
-                    ApplyEffect(eo);
+                    if (!DryRun) ApplyEffect(eo);
                     _scopes.Add(eo);
                     break;
                 }
@@ -462,7 +469,7 @@ internal sealed class Paginator
                 {
                     int idx = _scopes.FindLastIndex(x => x is EffectOpen eo && ReferenceEquals(eo.Start, ee.Start));
                     if (idx < 0) break;
-                    Ctx.PopScope();
+                    if (!DryRun) Ctx.PopScope();
                     _scopes.RemoveAt(idx);
                     break;
                 }
@@ -512,6 +519,7 @@ internal sealed class Paginator
 
     private void PlaceRow(LRow r)
     {
+        if (r.Abs != null && DryRun) return;
         if (r.Abs != null)
         {
             // no containing block in the layout (the root): the box is placed at its static position
@@ -522,10 +530,11 @@ internal sealed class Paginator
         {
             if (!Static && AtTop && r.Collapsible && !_keepTopMargins) return;
             Y -= Static ? r.Height : Math.Min(r.Height, Math.Max(0, Y - Bottom));
+            _spacerBefore = KeepMarginsAtBreaks ? r.Height : 0; // the last margin (the next box's own top margin)
             return;
         }
         if (!Static && r.NeedSpace > 0 && r.NeedSpace > Y - Bottom + 0.01f && !AtTop && r.NeedSpace <= Top - Bottom) Break(null, false);
-        if (!Static && r.Group is { } g)
+        if (!Static && !IgnoreLineGroups && r.Group is { } g)
         {
             if (ReferenceEquals(r, _breakBefore))
             {
@@ -537,18 +546,19 @@ internal sealed class Paginator
         }
         if (!Static && r.Height + r.FooterHeight > Y - Bottom + 0.01f && !AtTop)
         {
-            if (r.Footer != null) foreach (var f in r.Footer) { f.Draw?.Invoke(Ctx, Y); Y -= f.Height; }
+            if (r.Footer != null) foreach (var f in r.Footer) { if (!DryRun) f.Draw?.Invoke(Ctx, Y); Y -= f.Height; }
             Break(null, false);
-            if (r.Header != null) foreach (var h in r.Header) { h.Draw?.Invoke(Ctx, Y); Y -= h.Height; }
+            if (r.Header != null) foreach (var h in r.Header) { if (!DryRun) h.Draw?.Invoke(Ctx, Y); Y -= h.Height; }
         }
-        r.Draw?.Invoke(Ctx, Y);
+        if (!DryRun) r.Draw?.Invoke(Ctx, Y);
         Y -= r.Height;
+        _spacerBefore = 0;
     }
 
     private void CloseSegment(Open o, bool last)
     {
         var deco = o.Start.Deco;
-        if (deco == null) return;
+        if (deco == null || DryRun) return;
         float top = o.SegTop, bottom = Y;
         if (!o.Eager && deco.HasBackground)
         {
@@ -565,16 +575,18 @@ internal sealed class Paginator
         for (int i = _scopes.Count - 1; i >= 0; i--)
         {
             if (_scopes[i] is Open o) CloseSegment(o, last: false);
-            else Ctx.PopScope();
+            else if (!DryRun) Ctx.PopScope();
         }
-        Ctx.FlushUnder();
+        if (!DryRun) Ctx.FlushUnder();
         (Ctx, Top, Bottom) = _newPage(size, toLast);
         Y = Top;
-        _keepTopMargins = false;
+        _keepTopMargins = KeepMarginsAtBreaks;
+        // pdfHTML: the margin above the row that moved on moves with it
+        if (KeepMarginsAtBreaks && _spacerBefore > 0) { Y -= _spacerBefore; _spacerBefore = 0; }
         foreach (var sc in _scopes)
         {
-            if (sc is Open o) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = Ctx.NextKey(); }
-            else if (sc is EffectOpen eo) { eo.BoxTop = Top + (eo.BoxTop - breakY); ApplyEffect(eo); }
+            if (sc is Open o) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = DryRun ? 0 : Ctx.NextKey(); }
+            else if (sc is EffectOpen eo) { eo.BoxTop = Top + (eo.BoxTop - breakY); if (!DryRun) ApplyEffect(eo); }
         }
     }
 

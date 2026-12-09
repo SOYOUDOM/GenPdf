@@ -992,7 +992,7 @@ internal sealed class HtmlBuilder
     }
 
     /// <summary>Converts the children of <paramref name="parent"/> into block elements.</summary>
-    private List<IBlockElement> Blocks(HtmlNode parent, ComputedStyle parentStyle, float avail)
+    private List<IBlockElement> Blocks(HtmlNode parent, ComputedStyle parentStyle, float avail, bool collapseMargins = true)
     {
         var result = new List<IBlockElement>();
         InlineCtx? inline = null;
@@ -1067,7 +1067,7 @@ internal sealed class HtmlBuilder
         _floatSink = savedSink;
         // a leading page break in body is meaningless (except to force page 2 on purpose)
         if (result.Count > 0 && result[0] is AreaBreak && parent.Tag == "body") result.RemoveAt(0);
-        CollapseSiblingMargins(result);
+        if (collapseMargins) CollapseSiblingMargins(result);
         return result;
     }
 
@@ -1097,7 +1097,8 @@ internal sealed class HtmlBuilder
         if (st.Display is "flex" or "inline-flex") return FlexOf(n, st, avail);
         if (st.Display is "grid" or "inline-grid") return GridOf(n, st, avail);
         // floats inside the inline content: laid out as a block container so they stay inside this box
-        bool hasBlocks = n.Children.Any(c => !c.IsText && Style(c).Display != "none"
+        var multiCol = ColumnsOf(st, inner);
+        bool hasBlocks = multiCol != null || n.Children.Any(c => !c.IsText && Style(c).Display != "none"
             && (IsBlock(c) || c.Tag != "br" && Style(c).Get("float")?.Trim().ToLowerInvariant() is "left" or "right"));
         if (!hasBlocks)
         {
@@ -1133,10 +1134,24 @@ internal sealed class HtmlBuilder
             return new List<IBlockElement> { p };
         }
         var div = new Div();
-        var kids = Blocks(n, st, inner);
+        // multi-column: the children are laid out at the column width
+        var kids = Blocks(n, st, multiCol != null ? ColumnWidth(multiCol, inner) : inner, !(multiCol != null && _props.PdfHtml));
+        if (multiCol != null && _props.PdfHtml)
+        {
+            // pdfHTML 5 counts the bottom margin of a multi-column container's children twice and collapses it with
+            // the next top margin; at a column break only the next box's own top margin is kept (verified)
+            for (int i = 0; i < kids.Count; i++)
+                if (kids[i].GetOwnProperty(Property.MARGIN_BOTTOM) is float mb && mb > 0)
+                {
+                    float nextTop = i + 1 < kids.Count && kids[i + 1].GetOwnProperty(Property.MARGIN_TOP) is float nt ? nt : 0;
+                    kids[i].SetProperty(Property.MARGIN_BOTTOM, Math.Max(0, 2 * mb - nextTop));
+                }
+        }
         foreach (var k in kids) div.Add(k);
+        div.Columns = multiCol;
+        if (multiCol != null) div.FlowRoot = true; // a multi-column container establishes a BFC
         ApplyBox(div, st, avail);
-        CollapseIntoParent(div, kids, st);
+        if (multiCol == null) CollapseIntoParent(div, kids, st);
         ApplyTextProps(div, st);
         return new List<IBlockElement> { div };
     }
@@ -1837,6 +1852,50 @@ internal sealed class HtmlBuilder
     private List<HtmlNode> FlowItems(HtmlNode n) =>
         n.Children.Where(c => c.IsText ? !IsHtmlWhiteSpace(c.Text) : Style(c).Display != "none").ToList();
 
+
+    /// <summary>CSS multi-column properties (columns, column-count, column-width, column-gap, column-rule), or null.</summary>
+    private ColumnSettings? ColumnsOf(ComputedStyle st, float inner)
+    {
+        int? count = null; float? width = null;
+        foreach (var t in CssValues.Tokens(st.Get("columns") ?? ""))
+        {
+            if (int.TryParse(t, out var k) && k > 0) count = k;
+            else if (t != "auto" && CssValues.Length(t, st.FontSize, st.RootFontSize, out _) is float w && w > 0) width = w;
+        }
+        if (int.TryParse(st.Get("column-count")?.Trim(), out var cc) && cc > 0) count = cc;
+        if (st.Get("column-width") is { } cwv && cwv.Trim() != "auto" && st.Length("column-width") is float cw && cw > 0) width = cw;
+        if (count == null && width == null || count == 1 && width == null) return null;
+        var gapV = st.Get("column-gap");
+        float gap = gapV == null || gapV.Trim() == "normal" ? st.FontSize : st.Length("column-gap", inner) ?? st.FontSize;
+        var cs = new ColumnSettings { Count = count, Width = width, Gap = gap, Balance = (st.Get("column-fill") ?? "balance").Trim() != "auto", KeepMargins = _props.PdfHtml };
+        // column-rule: <width> <style> <color>
+        var ruleTokens = CssValues.Tokens(st.Get("column-rule") ?? "");
+        string style = st.Get("column-rule-style") ?? ruleTokens.FirstOrDefault(t => t is "solid" or "dashed" or "dotted" or "double" or "groove" or "ridge" or "inset" or "outset") ?? "none";
+        if (style != "none")
+        {
+            var rs = new ComputedStyle(st);
+            rs.FontSize = st.FontSize;
+            rs.Specified["border-left-style"] = style;
+            var widthTok = st.Get("column-rule-width") ?? ruleTokens.FirstOrDefault(t => CssValues.Length(t, st.FontSize, st.RootFontSize, out _) != null || t is "thin" or "medium" or "thick");
+            rs.Specified["border-left-width"] = widthTok switch { "thin" => "1px", "thick" => "5px", null or "medium" => "3px", _ => widthTok };
+            var colorTok = st.Get("column-rule-color") ?? ruleTokens.FirstOrDefault(t => CssValues.ParseColor(t, out _) != null);
+            if (colorTok != null) rs.Specified["border-left-color"] = colorTok;
+            cs.Rule = BorderOf(rs, "left");
+        }
+        return cs;
+    }
+
+    private static float ColumnWidth(ColumnSettings cs, float inner)
+    {
+        int n = cs.Count ?? 1;
+        if (cs.Width is float w && w > 0)
+        {
+            int fit = Math.Max(1, (int)Math.Floor((inner + cs.Gap) / (w + cs.Gap) + 0.0001f));
+            n = cs.Count is int k ? Math.Min(k, fit) : fit;
+        }
+        n = Math.Max(1, n);
+        return Math.Max(1, (inner - cs.Gap * (n - 1)) / n);
+    }
 
     /// <summary>A flex or grid item: its block box (text runs become an anonymous paragraph).</summary>
     private IBlockElement ItemBox(HtmlNode item, ComputedStyle parentSt, float avail)

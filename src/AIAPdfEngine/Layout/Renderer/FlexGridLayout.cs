@@ -545,4 +545,76 @@ internal static partial class LayoutEngine
         float gaps = g.ColumnGap * (n - 1);
         return (min + gaps, max + gaps);
     }
+
+    // ================================================================ multi-column
+
+    private static List<LItem> LayoutColumns(Div d, ColumnSettings cs, Ctx c, float x, float width) =>
+        Frame(c, x, width, (ix, iw) =>
+        {
+            float gap = cs.Gap;
+            int n = cs.Count ?? 1;
+            if (cs.Width is float cw0 && cw0 > 0)
+            {
+                // column-width is a minimum: as many columns as fit (at most column-count)
+                int fit = Math.Max(1, (int)Math.Floor((iw + gap) / (cw0 + gap) + 0.0001f));
+                n = cs.Count is int k ? Math.Min(k, fit) : fit;
+            }
+            n = Math.Max(1, n);
+            float colW = Math.Max(1, (iw - gap * (n - 1)) / n);
+            var items = LayoutChildren(d.Children, c, ix, colW);
+            if (n == 1) return items;
+            var rows = items.OfType<LRow>().ToList();
+            float total = Height(items);
+            float maxRow = rows.Count == 0 ? 0 : rows.Max(r => r.Height);
+            // the number of columns the content needs at column height h, and the tallest column used (the real
+            // paginator without drawing)
+            (int used, float tallest) Fill(float h)
+            {
+                int used = 1;
+                float tallest = 0;
+                Paginator? dry = null;
+                dry = new Paginator(null!, 0, -h - 0.02f, (size, last) => { tallest = Math.Max(tallest, -dry!.Y); used++; return (null!, 0, -h - 0.02f); })
+                    { DryRun = true, IgnoreLineGroups = true, KeepMarginsAtBreaks = cs.KeepMargins };
+                dry.Place(items);
+                return (used, Math.Max(tallest, -dry.Y));
+            }
+            int Columns(float h) => Fill(h).used;
+            float H = total;
+            if (cs.Balance)
+            {
+                // the smallest height at which the content fits into n columns
+                float lo = Math.Max(maxRow, total / n), hi = Math.Max(lo, total);
+                for (int iter = 0; iter < 30 && hi - lo > 0.05f; iter++)
+                {
+                    float mid = (lo + hi) / 2;
+                    if (Columns(mid) <= n) hi = mid; else lo = mid;
+                }
+                // like Blink: the initial guess is total / n (trailing margins included) and only grows on shortage
+                H = Math.Max(Math.Max(maxRow, total / n), Math.Min(hi, Fill(hi).tallest + 0.01f));
+            }
+            float step = colW + gap;
+            var rule = cs.Rule;
+            return new List<LItem> { new LRow { Height = H, Draw = (dc, top) =>
+            {
+                int col = 0;
+                var pg = new Paginator(dc, top, top - H - 0.02f, (size, last) =>
+                {
+                    if (col > 0) dc.PopScope();
+                    col++;
+                    // after the last column the content keeps flowing in it (overflow)
+                    float bottom = col >= n - 1 ? -100000 : top - H - 0.02f;
+                    var t = Kernel.Geom.AffineTransform.Translate(Math.Min(col, n - 1) * step, 0);
+                    dc.PushScope(cv => cv.ConcatMatrix(t), t);
+                    return (dc, top, bottom);
+                }) { IgnoreLineGroups = true, KeepMarginsAtBreaks = cs.KeepMargins };
+                pg.Place(items);
+                if (col > 0) dc.PopScope();
+                if (rule != null && rule.GetWidth() > 0)
+                    for (int k = 1; k <= Math.Min(col, n - 1); k++)
+                    {
+                        float rx = ix + k * step - gap / 2;
+                        rule.DrawLine(dc.Canvas, rx, top, rx, top - H);
+                    }
+            } } };
+        });
 }

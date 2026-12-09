@@ -169,6 +169,7 @@ internal static partial class LayoutEngine
             Table t => LayoutTable(t, c, x, width),
             List l => LayoutList(l, c, x, width),
             Div { OutOfFlow: true } d => OutOfFlowRow(Frame(c, x, width, (ix, iw) => LayoutChildren(d.Children, c, ix, iw))),
+            Div { Columns: { } cols } d => LayoutColumns(d, cols, c, x, width),
             Div d => Frame(c, x, width, (ix, iw) => LayoutChildren(d.Children, c, ix, iw)),
             Image i => LayoutImage(i, c, x, width),
             LineSeparator ls => LayoutLineSeparator(ls, c, x, width),
