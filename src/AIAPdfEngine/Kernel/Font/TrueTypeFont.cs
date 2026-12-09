@@ -38,9 +38,10 @@ public sealed class TrueTypeFont
 
     public TrueTypeFont(byte[] data) : this(data, 0) { }
 
-    /// <summary>Parses a .ttf/.otf font, or face <paramref name="ttcIndex"/> of a TrueType/OpenType collection (.ttc).</summary>
+    /// <summary>Parses a .ttf/.otf/.woff/.woff2 font, or face <paramref name="ttcIndex"/> of a TrueType/OpenType collection (.ttc).</summary>
     public TrueTypeFont(byte[] data, int ttcIndex)
     {
+        data = WoffDecoder.ToSfnt(data); // WOFF / WOFF2 web fonts
         int baseOffset = 0;
         if (data.Length > 12 && Encoding.ASCII.GetString(data, 0, 4) == "ttcf")
         {

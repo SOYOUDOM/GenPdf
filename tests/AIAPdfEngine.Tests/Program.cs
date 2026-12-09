@@ -898,6 +898,60 @@ Test("SvgConverter: ConvertToImage / DrawOnCanvas; path data with arcs, smooth c
     Assert(Math.Abs(tx - 10) < 1e-6 && Math.Abs(ty - 22) < 1e-6, "transform list order: " + (tx, ty));
 });
 
+Test("Brotli decoder (RFC 7932) == .NET BrotliEncoder at all qualities and window sizes", () =>
+{
+    var inputs = new List<byte[]>
+    {
+        Array.Empty<byte>(),
+        System.Text.Encoding.UTF8.GetBytes("a"),
+        System.Text.Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 400))),
+        System.Text.Encoding.UTF8.GetBytes("<html><head><title>Insurance policy</title></head><body><p>This is the statement of the policy holder, with the information about the coverage, the premium and the beneficiary. Thank you for choosing us!</p></body></html>"),
+        System.Text.Encoding.UTF8.GetBytes("ការធានារ៉ាប់រងអាយុជីវិត ក្រុមហ៊ុន ការធានារ៉ាប់រង ប័ណ្ណសន្យារ៉ាប់រង"),
+    };
+    var rnd = new byte[70000];
+    new System.Security.Cryptography.HMACSHA256(new byte[] { 1 }).ComputeHash(new byte[] { 2 }).CopyTo(rnd, 0);
+    for (int i = 32; i < rnd.Length; i++) rnd[i] = (byte)(rnd[i - 32] * 31 + rnd[i - 7] + i);
+    inputs.Add(rnd);
+    if (khmerFont != null) inputs.Add(File.ReadAllBytes(khmerFont));
+    int n = 0;
+    foreach (var data in inputs)
+        foreach (int q in new[] { 0, 1, 4, 5, 9, 11 })
+            foreach (int w in new[] { 10, 16, 22, 24 })
+            {
+                if (data.Length > 100000 && q > 9 && w < 22) continue;
+                var dst = new byte[data.Length + 1024];
+                Assert(System.IO.Compression.BrotliEncoder.TryCompress(data, dst, out int len, q, w), "encode");
+                byte[] back;
+                try { back = BrotliDecoder.Decompress(dst.Take(len).ToArray()); }
+                catch (Exception e) { throw new Exception($"q={q} w={w} len={data.Length}: {e.Message}"); }
+                Assert(back.SequenceEqual(data), $"round trip q={q} w={w} len={data.Length}");
+                n++;
+            }
+    Assert(n > 150, "cases: " + n);
+});
+
+Test("WOFF and WOFF2 fonts decode to the same font as the TTF; @font-face woff2 renders Khmer", () =>
+{
+    if (khmerFont == null) return;
+    var ttf = new TrueTypeFont(File.ReadAllBytes(khmerFont));
+    foreach (var name in new[] { "Battambang-Regular.woff", "Battambang-Regular.woff2" })
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "fixtures", name);
+        var w = new TrueTypeFont(File.ReadAllBytes(path));
+        Assert(w.NumGlyphs == ttf.NumGlyphs, name + " glyph count");
+        for (int g = 0; g < ttf.NumGlyphs; g++) Assert(w.GetAdvance(g) == ttf.GetAdvance(g), name + " advance " + g);
+        Assert(w.GetCmap().Count == ttf.GetCmap().Count && w.GetCmap().All(kv => ttf.GetCmap()[kv.Key] == kv.Value), name + " cmap");
+        Assert(w.Data.Length > 0, name + " sfnt");
+    }
+    var dir = Path.Combine(AppContext.BaseDirectory, "fixtures");
+    var props = new AIAPdfEngine.Html.ConverterProperties().SetBaseUri(dir).SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome);
+    var b = Html("<html><head><style>@font-face { font-family: Web; src: url(Battambang-Regular.woff2) format('woff2'); }</style></head>" +
+                 "<body style='font-family: Web'>ក្រុមហ៊ុន Web font</body></html>", props);
+    var text = Text(b);
+    Assert(text.Contains("ក្រុមហ៊ុន") && text.Contains("Web font"), "text: " + text);
+    Assert(System.Text.Encoding.ASCII.GetString(b).Contains("Battambang"), "Battambang embedded");
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

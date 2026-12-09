@@ -24,6 +24,9 @@
     <!-- ICU Khmer word list for dictionary line breaking (Unicode License V3, see Resources/khmerdict-LICENSE.txt) -->
     <EmbeddedResource Include="Resources/khmerdict.txt.gz" LogicalName="AIAPdfEngine.Resources.khmerdict.txt.gz" />
     <None Include="Resources/khmerdict-LICENSE.txt" Pack="true" PackagePath="" />
+    <!-- Brotli static dictionary (RFC 7932 appendix A) for WOFF2 fonts (MIT, see Resources/brotli-LICENSE.txt) -->
+    <EmbeddedResource Include="Resources/brotli-dictionary.bin.gz" LogicalName="AIAPdfEngine.Resources.brotli-dictionary.bin.gz" />
+    <None Include="Resources/brotli-LICENSE.txt" Pack="true" PackagePath="" />
   </ItemGroup>
 
 </Project>

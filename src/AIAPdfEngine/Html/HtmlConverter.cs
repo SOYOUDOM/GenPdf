@@ -353,7 +353,7 @@ internal sealed class HtmlBuilder
         {
             var data = Fetch(m.Groups[1].Value, baseDir);
             if (data == null) continue;
-            try { _fonts.AddFont(data, family, bold, italic); return; } catch { /* woff etc. not supported */ }
+            try { _fonts.AddFont(data, family, bold, italic); return; } catch { /* unreadable font: try the next src */ }
         }
     }
 
