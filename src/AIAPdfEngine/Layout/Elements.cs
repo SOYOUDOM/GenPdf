@@ -367,3 +367,65 @@ public class Table : BlockElement<Table>
 
     internal readonly Dictionary<Cell, int> EffectiveColspan = new(ReferenceEqualityComparer.Instance);
 }
+
+/// <summary>A flex item: a block box with its flex properties.</summary>
+internal sealed class FlexItem
+{
+    public IBlockElement El = null!;
+    public float Grow, Shrink = 1;
+    /// <summary>flex-basis (null = auto: the item's width/height or its content size).</summary>
+    public UnitValue? Basis;
+    /// <summary>Padding and borders added to a percentage basis (content-box sizing).</summary>
+    public float BasisExtra;
+    public string? AlignSelf;
+    public bool AutoStart, AutoEnd;   // margin auto on the main axis (start / end side)
+    public int Order;
+}
+
+/// <summary>CSS flex container (display: flex): rows or columns of items, wrapping, growing and shrinking.</summary>
+internal sealed class FlexContainer : BlockElement<FlexContainer>
+{
+    public readonly List<FlexItem> Items = new();
+    public bool Column, Reverse, Wrap, WrapReverse;
+    public string Justify = "flex-start", AlignItems = "stretch", AlignContent = "normal";
+    public float RowGap, ColumnGap;
+    public FlexContainer Add(FlexItem item) { Items.Add(item); Children.Add(item.El); return this; }
+}
+
+/// <summary>A grid track size: a length, a percentage, a fraction, or content based (auto / min-content / max-content), optionally minmax().</summary>
+internal sealed class GridTrack
+{
+    public float? Length;      // points
+    public float? Percent;
+    public float Fr;
+    public string? Keyword;    // auto, min-content, max-content
+    public GridTrack? Min, Max; // minmax(min, max)
+    public float? FitContent;
+    public bool IsFlexible => Fr > 0 || Max?.Fr > 0;
+}
+
+/// <summary>A grid item and its placement (1-based lines; null = auto).</summary>
+internal sealed class GridItem
+{
+    public IBlockElement El = null!;
+    public int? ColStart, ColEnd, RowStart, RowEnd;
+    public int ColSpan = 1, RowSpan = 1;
+    public string? Area;
+    public string? JustifySelf, AlignSelf;
+}
+
+/// <summary>CSS grid container (display: grid).</summary>
+internal sealed class GridContainer : BlockElement<GridContainer>
+{
+    public readonly List<GridItem> Items = new();
+    public readonly List<GridTrack> Columns = new(), Rows = new();
+    /// <summary>repeat(auto-fill | auto-fit, track): repeated as often as it fits (inserted at <see cref="AutoRepeatAt"/>).</summary>
+    public GridTrack? AutoRepeat;
+    public int AutoRepeatAt;
+    public GridTrack AutoRowTrack = new() { Keyword = "auto" };
+    public List<string[]>? Areas;
+    public bool FlowColumn;
+    public float RowGap, ColumnGap;
+    public string JustifyItems = "stretch", AlignItems = "stretch";
+    public GridContainer Add(GridItem item) { Items.Add(item); Children.Add(item.El); return this; }
+}

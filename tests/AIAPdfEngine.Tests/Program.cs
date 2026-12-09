@@ -838,6 +838,20 @@ Test("HTML: float left/right with text wrapping and clear (pdfHTML 5.0.2 output)
     Near(TextAt(b, "Cleared"), 36, 628.7f, "clear: both");
 });
 
+Test("HTML: flexbox (grow, wrap, justify, auto margins, column) and grid (fr, spans, areas, auto-fill) like Chrome", () =>
+{
+    var b = Html("<!DOCTYPE html><html><head><style>body{font:13px/1.4 Arial,Helvetica,sans-serif}.row{display:flex;gap:10px;margin:8px 0;background:#f4f4f4;padding:6px}.row>div{background:#cde;padding:6px;border:1px solid #89a}.g1{flex:1}.g2{flex:2}.fixed{width:120px}.wrap{flex-wrap:wrap}.wrap>div{width:150px}.between{justify-content:space-between;align-items:center}.col{display:flex;flex-direction:column;gap:6px;align-items:center;background:#eef;padding:6px;margin:8px 0}.col>div{background:#fdd;padding:4px 10px}.grid{display:grid;grid-template-columns:100px 1fr 2fr;gap:8px;margin:8px 0;background:#f4f4f4;padding:6px}.grid>div{background:#dfd;padding:6px;border:1px solid #7a7}.span2{grid-column:span 2}.tall{grid-row:span 2}.areas{display:grid;grid-template-areas:\"h h\" \"s m\" \"f f\";grid-template-columns:120px 1fr;gap:6px;margin:8px 0}.areas>div{background:#ffd;padding:6px;border:1px solid #cc8}.auto{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px}.auto>div{background:#ddf;padding:6px}</style></head><body><div class=\"row\"><div class=\"g1\">flex 1</div><div class=\"g2\">flex 2 grows twice as much</div><div class=\"fixed\">fixed 120px</div></div><div class=\"row wrap\"><div>A</div><div>B</div><div>C</div><div>D</div><div>E</div></div><div class=\"row between\"><div>Left</div><div style=\"padding:20px\">Middle tall</div><div>Right</div></div><div class=\"row\"><div>Logo</div><div style=\"margin-left:auto\">Pushed right</div></div><div class=\"col\"><div>Centered column item</div><div>Second, longer column item</div></div><div class=\"grid\"><div>100px</div><div>1fr</div><div>2fr</div><div class=\"span2\">span 2</div><div class=\"tall\">row span 2</div><div>x</div><div>y</div></div><div class=\"areas\"><div style=\"grid-area:h\">Header</div><div style=\"grid-area:s\">Side</div><div style=\"grid-area:m\">Main content area with more text to wrap across the line maybe</div><div style=\"grid-area:f\">Footer</div></div><div class=\"auto\"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div></div></body></html>");
+    bool Close(string t, float x, float y) { var p = TextAt(b, t); return Math.Abs(p.X - x) < 1 && Math.Abs(p.Y - y) < 1; }
+    Assert(Close("flex 1", 43.5f, 788.67f) && Close("fixed 120px", 462, 788.67f), "flex-grow: " + TextAt(b, "fixed 120px"));
+    Assert(Close("E", 43.5f, 718.17f), "flex-wrap: " + TextAt(b, "E"));
+    Assert(Close("Right", 529.23f, 667.92f), "space-between + align-items center: " + TextAt(b, "Right"));
+    Assert(Close("Pushed right", 497.25f, 618.42f), "margin-left: auto: " + TextAt(b, "Pushed right"));
+    Assert(Close("Second, longer column item", 237.32f, 557.67f), "column + align-items center: " + TextAt(b, "Second"));
+    Assert(Close("row span 2", 274.5f, 490.17f), "grid fr tracks + spans: " + TextAt(b, "row span 2"));
+    Assert(Close("Main content area", 133.5f, 397.17f) && Close("Footer", 39, 368.67f), "grid-template-areas: " + TextAt(b, "Footer"));
+    Assert(Close("7", 144.75f, 311.67f), "repeat(auto-fill, minmax()): " + TextAt(b, "7"));
+});
+
 Test("HTML pdfHTML mode: position:absolute without offsets is out of flow at the cell top; cell height is content-box", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:300px;border-collapse:collapse'><tr><td style='height:60px;vertical-align:bottom;padding:4px'>" +

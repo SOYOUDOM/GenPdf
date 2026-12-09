@@ -137,7 +137,7 @@ internal sealed class OverflowProbe
     public void Record(float right) { if (right > Right) Right = right; }
 }
 
-internal static class LayoutEngine
+internal static partial class LayoutEngine
 {
     // ================================================================ dispatch
 
@@ -164,6 +164,8 @@ internal static class LayoutEngine
         return WithEffects(el, c, x, width, el switch
         {
             Paragraph p => LayoutParagraph(p, c, x, width),
+            FlexContainer fc => LayoutFlex(fc, c, x, width),
+            GridContainer gc => LayoutGrid(gc, c, x, width),
             Table t => LayoutTable(t, c, x, width),
             List l => LayoutList(l, c, x, width),
             Div { OutOfFlow: true } d => OutOfFlowRow(Frame(c, x, width, (ix, iw) => LayoutChildren(d.Children, c, ix, iw))),
@@ -1168,6 +1170,11 @@ internal static class LayoutEngine
                 var (mi, ma) = TableIntrinsic(t, c);
                 return (mi + margins, ma + margins);
             }
+        }
+        if (el is FlexContainer or GridContainer && !(c.Own(Property.WIDTH) is UnitValue { } fw0 && fw0.IsPointValue()))
+        {
+            var (mi, ma) = el is FlexContainer f ? FlexIntrinsic(f, c) : GridIntrinsic((GridContainer)el, c);
+            return (mi + frame + margins, ma + frame + margins);
         }
         if (c.Own(Property.WIDTH) is UnitValue own && own.IsPointValue()) return (own.GetValue() + margins, own.GetValue() + margins);
         float min = 0, max = 0;

@@ -1094,8 +1094,8 @@ internal sealed class HtmlBuilder
             }
         }
         if (st.Display == "table") return WithCaption(n, st, avail, Table(n, st, avail));
-        if (st.Display is "flex" or "inline-flex" && !(st.Get("flex-direction") ?? "row").StartsWith("column")) return FlexRow(n, st, avail);
-        if (st.Display is "grid" or "inline-grid" && st.Get("grid-template-columns") is { } gtc) return GridRows(n, st, avail, gtc);
+        if (st.Display is "flex" or "inline-flex") return FlexOf(n, st, avail);
+        if (st.Display is "grid" or "inline-grid") return GridOf(n, st, avail);
         // floats inside the inline content: laid out as a block container so they stay inside this box
         bool hasBlocks = n.Children.Any(c => !c.IsText && Style(c).Display != "none"
             && (IsBlock(c) || c.Tag != "br" && Style(c).Get("float")?.Trim().ToLowerInvariant() is "left" or "right"));
@@ -1837,104 +1837,211 @@ internal sealed class HtmlBuilder
     private List<HtmlNode> FlowItems(HtmlNode n) =>
         n.Children.Where(c => c.IsText ? !IsHtmlWhiteSpace(c.Text) : Style(c).Display != "none").ToList();
 
-    private Cell ItemCell(HtmlNode item, ComputedStyle parentSt, float avail)
+
+    /// <summary>A flex or grid item: its block box (text runs become an anonymous paragraph).</summary>
+    private IBlockElement ItemBox(HtmlNode item, ComputedStyle parentSt, float avail)
     {
-        var cell = new Cell().SetBorder(Border.NO_BORDER).SetPadding(0);
         if (item.IsText)
         {
             var ctx = NewInline(parentSt);
             AddText(ctx, item.Text, parentSt);
-            cell.Add(ctx.P);
-            return cell;
+            return ctx.P;
         }
         var st = Style(item);
+        // flex and grid items are blockified (an <img> or <span> becomes a block box)
         var blocks = Block(item, st, avail) ?? new List<IBlockElement>();
-        foreach (var b in blocks) cell.Add(b);
-        return cell;
+        if (blocks.Count == 1) return blocks[0];
+        var d = new Div();
+        foreach (var b in blocks) d.Add(b);
+        return d;
     }
 
-    private List<IBlockElement> FlexRow(HtmlNode n, ComputedStyle st, float avail)
+    private (float row, float col) Gaps(ComputedStyle st, float inner)
     {
-        var items = FlowItems(n);
-        if (items.Count == 0) return new List<IBlockElement>();
-        float inner = InnerWidth(st, avail);
-        float gap = st.Length("column-gap", inner) ?? st.Length("gap", inner) ?? 0;
-        // widths: explicit width / flex-basis, otherwise share the rest (flex-grow aware)
-        var widths = new float?[items.Count];
-        var grow = new float[items.Count];
-        for (int i = 0; i < items.Count; i++)
+        float? row = st.Length("row-gap", inner), col = st.Length("column-gap", inner);
+        var g = st.Get("gap") ?? st.Get("grid-gap");
+        if (g != null)
         {
-            if (items[i].IsText) { grow[i] = 1; continue; }
-            var cs = Style(items[i]);
-            widths[i] = cs.Get("flex-basis") is { } fb && fb != "auto" ? cs.Length("flex-basis", inner) : cs.Get("width") is { } w && w != "auto" ? cs.Length("width", inner) : null;
-            var flex = cs.Get("flex") ?? "";
-            grow[i] = float.TryParse(cs.Get("flex-grow") ?? flex.Split(' ')[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var g) ? g : 0;
+            var t = CssValues.Tokens(g);
+            float? L(string v) { var l = CssValues.Length(v, st.FontSize, st.RootFontSize, out var pct); return l ?? (pct != null ? pct.Value / 100f * inner : null); }
+            if (t.Count > 0) { row ??= L(t[0]); col ??= L(t.Count > 1 ? t[1] : t[0]); }
         }
-        float fixedSum = widths.Where(w => w != null).Sum(w => w!.Value) + gap * (items.Count - 1);
-        int free = widths.Count(w => w == null);
-        float growSum = Enumerable.Range(0, items.Count).Where(i => widths[i] == null).Sum(i => grow[i]);
-        var cols = new List<UnitValue>();
-        for (int i = 0; i < items.Count; i++)
-        {
-            float w = widths[i] ?? Math.Max(10, (inner - fixedSum) * (growSum > 0 ? grow[i] / growSum : 1f / Math.Max(1, free)));
-            cols.Add(UnitValue.CreatePointValue(w));
-            if (gap > 0 && i < items.Count - 1) cols.Add(UnitValue.CreatePointValue(gap));
-        }
-        var table = new Table(cols.ToArray()).UseAllAvailableWidth();
-        var justify = st.Get("justify-content") ?? "flex-start";
-        var alignItems = st.Get("align-items") ?? "stretch";
-        for (int i = 0; i < items.Count; i++)
-        {
-            var cell = ItemCell(items[i], st, cols[gap > 0 ? i * 2 : i].GetValue());
-            cell.SetVerticalAlignment(alignItems switch { "center" => VerticalAlignment.MIDDLE, "flex-end" or "end" => VerticalAlignment.BOTTOM, _ => VerticalAlignment.TOP });
-            if (justify is "space-between" && i == items.Count - 1 && items.Count > 1) cell.SetTextAlignment(TextAlignment.RIGHT);
-            if (justify is "flex-end" or "end" or "right") cell.SetTextAlignment(TextAlignment.RIGHT);
-            if (justify is "center" or "space-around" or "space-evenly") cell.SetTextAlignment(TextAlignment.CENTER);
-            table.AddCell(cell);
-            if (gap > 0 && i < items.Count - 1) table.AddCell(new Cell().SetBorder(Border.NO_BORDER).SetPadding(0));
-        }
-        ApplyBox(table, st, avail, table: true);
-        return new List<IBlockElement> { table };
+        return (row ?? 0, col ?? 0);
     }
 
-    private List<IBlockElement> GridRows(HtmlNode n, ComputedStyle st, float avail, string template)
+    private static float Num(string? v, float def) =>
+        float.TryParse(v?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? f : def;
+
+    private List<IBlockElement> FlexOf(HtmlNode n, ComputedStyle st, float avail)
     {
-        var items = FlowItems(n);
         float inner = InnerWidth(st, avail);
-        // expand repeat(N, x)
-        template = Regex.Replace(template, @"repeat\(\s*(\d+)\s*,\s*([^)]+)\)", m => string.Join(" ", Enumerable.Repeat(m.Groups[2].Value.Trim(), int.Parse(m.Groups[1].Value))));
-        var tracks = CssValues.Tokens(template);
-        if (tracks.Count == 0 || items.Count == 0) return Blocks(n, st, avail);
-        float gap = st.Length("column-gap", inner) ?? st.Length("gap", inner) ?? 0;
-        float rowGap = st.Length("row-gap", inner) ?? st.Length("gap", inner) ?? 0;
-        float fixedSum = gap * (tracks.Count - 1);
-        float frSum = 0;
-        var w = new float?[tracks.Count];
-        for (int i = 0; i < tracks.Count; i++)
+        var f = new FlexContainer();
+        var flow = CssValues.Tokens(st.Get("flex-flow") ?? "");
+        var dir = (st.Get("flex-direction") ?? flow.FirstOrDefault(t => t.StartsWith("row") || t.StartsWith("column")) ?? "row").Trim().ToLowerInvariant();
+        var wrap = (st.Get("flex-wrap") ?? flow.FirstOrDefault(t => t.Contains("wrap")) ?? "nowrap").Trim().ToLowerInvariant();
+        f.Column = dir.StartsWith("column");
+        f.Reverse = dir.EndsWith("-reverse");
+        f.Wrap = wrap is "wrap" or "wrap-reverse";
+        f.WrapReverse = wrap == "wrap-reverse";
+        f.Justify = (st.Get("justify-content") ?? "flex-start").Trim().ToLowerInvariant().Replace("safe ", "").Replace("unsafe ", "");
+        var place = CssValues.Tokens(st.Get("place-items") ?? "");
+        f.AlignItems = (st.Get("align-items") ?? place.FirstOrDefault() ?? "stretch").Trim().ToLowerInvariant();
+        (f.RowGap, f.ColumnGap) = Gaps(st, inner);
+        foreach (var item in FlowItems(n))
         {
-            var t = tracks[i];
-            if (t.EndsWith("fr")) frSum += float.Parse(t[..^2], System.Globalization.CultureInfo.InvariantCulture);
-            else if (t == "auto" || t.StartsWith("minmax")) frSum += 1;
-            else { w[i] = CssValues.Length(t, st.FontSize, st.RootFontSize, out var pct) ?? (pct != null ? pct.Value / 100f * inner : 0); fixedSum += w[i]!.Value; }
+            var fi = new FlexItem { El = ItemBox(item, st, f.Column ? inner : inner) };
+            if (!item.IsText)
+            {
+                var cs = Style(item);
+                // flex: none | auto | <grow> [<shrink>] [<basis>]
+                var flex = CssValues.Tokens((cs.Get("flex") ?? "").Trim().ToLowerInvariant());
+                float grow = 0, shrink = 1;
+                string? basis = null;
+                if (flex.Count == 1 && flex[0] == "none") { shrink = 0; basis = "auto"; }
+                else if (flex.Count == 1 && flex[0] == "auto") { grow = 1; basis = "auto"; }
+                else if (flex.Count > 0 && flex[0] != "initial")
+                {
+                    var nums = flex.Where(t => float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out _)).ToList();
+                    var len = flex.FirstOrDefault(t => !float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out _));
+                    grow = nums.Count > 0 ? Num(nums[0], 0) : 1;
+                    shrink = nums.Count > 1 ? Num(nums[1], 1) : 1;
+                    basis = len ?? "0%";
+                }
+                if (cs.Get("flex-grow") != null) grow = Num(cs.Get("flex-grow"), grow);
+                if (cs.Get("flex-shrink") != null) shrink = Num(cs.Get("flex-shrink"), shrink);
+                basis = cs.Get("flex-basis") ?? basis;
+                fi.Grow = Math.Max(0, grow); fi.Shrink = Math.Max(0, shrink);
+                if (basis != null && basis is not ("auto" or "content"))
+                {
+                    var l = CssValues.Length(basis, cs.FontSize, cs.RootFontSize, out var pct);
+                    // like width: content box unless box-sizing: border-box
+                    float pad = (cs.Get("box-sizing") ?? "").Trim() == "border-box" ? 0
+                        : (cs.Length("padding-left", inner) ?? 0) + (cs.Length("padding-right", inner) ?? 0) + (BorderOf(cs, "left")?.GetWidth() ?? 0) + (BorderOf(cs, "right")?.GetWidth() ?? 0);
+                    if (f.Column) pad = 0;
+                    if (pct != null) { fi.Basis = UnitValue.CreatePercentValue(pct.Value); fi.BasisExtra = pad; }
+                    else if (l != null) fi.Basis = UnitValue.CreatePointValue(l.Value + pad);
+                }
+                fi.Order = (int)Num(cs.Get("order"), 0);
+                fi.AlignSelf = cs.Get("align-self") is { } asf && asf.Trim() != "auto" ? asf.Trim().ToLowerInvariant() : null;
+                fi.AutoStart = cs.Get(f.Column ? "margin-top" : "margin-left") == "auto";
+                fi.AutoEnd = cs.Get(f.Column ? "margin-bottom" : "margin-right") == "auto";
+                // auto margins are resolved by the flex layout, not as block centring
+                if (fi.AutoStart || fi.AutoEnd) fi.El.DeleteOwnProperty(Property.HORIZONTAL_ALIGNMENT);
+                if (f.Column && fi.Basis != null && fi.El.GetOwnProperty(Property.MIN_HEIGHT) == null) fi.El.SetProperty(Property.MIN_HEIGHT, fi.Basis.IsPointValue() ? fi.Basis.GetValue() : 0f);
+            }
+            else fi.Grow = 0;
+            f.Add(fi);
         }
-        var cols = new List<UnitValue>();
-        for (int i = 0; i < tracks.Count; i++)
+        ApplyBox(f, st, avail);
+        return new List<IBlockElement> { f };
+    }
+
+    /// <summary>Parses a track list: lengths, %, fr, auto, min/max-content, minmax(), fit-content(), repeat().</summary>
+    private List<GridTrack> Tracks(string? v, ComputedStyle st, out GridTrack? autoRepeat, out int autoAt)
+    {
+        autoRepeat = null; autoAt = 0;
+        var list = new List<GridTrack>();
+        if (string.IsNullOrWhiteSpace(v) || v!.Trim() == "none") return list;
+        v = Regex.Replace(v, @"\[[^\]]*\]", " ");   // line names
+        foreach (var tok in CssValues.Tokens(v))
         {
-            float fr = tracks[i].EndsWith("fr") ? float.Parse(tracks[i][..^2], System.Globalization.CultureInfo.InvariantCulture) : 1;
-            cols.Add(UnitValue.CreatePointValue(w[i] ?? Math.Max(10, (inner - fixedSum) * fr / Math.Max(1, frSum))));
-            if (gap > 0 && i < tracks.Count - 1) cols.Add(UnitValue.CreatePointValue(gap));
+            var t = tok.Trim().ToLowerInvariant();
+            var rep = Regex.Match(t, @"^repeat\(\s*([^,]+)\s*,(.*)\)$");
+            if (rep.Success)
+            {
+                var inner = Tracks(rep.Groups[2].Value, st, out _, out _);
+                var count = rep.Groups[1].Value.Trim();
+                if (count is "auto-fill" or "auto-fit") { if (inner.Count > 0) { autoRepeat = inner[0]; autoAt = list.Count; } continue; }
+                int k = (int)Num(count, 1);
+                for (int i = 0; i < Math.Min(k, 1000); i++) list.AddRange(inner);
+                continue;
+            }
+            list.Add(Track(t, st));
         }
-        var table = new Table(cols.ToArray()).UseAllAvailableWidth();
-        for (int i = 0; i < items.Count; i++)
+        return list;
+    }
+
+    private GridTrack Track(string t, ComputedStyle st)
+    {
+        var mm = Regex.Match(t, @"^minmax\((.*),(.*)\)$");
+        if (mm.Success) return new GridTrack { Min = Track(mm.Groups[1].Value.Trim(), st), Max = Track(mm.Groups[2].Value.Trim(), st) };
+        var fc = Regex.Match(t, @"^fit-content\((.*)\)$");
+        if (fc.Success) return new GridTrack { Keyword = "auto", FitContent = CssValues.Length(fc.Groups[1].Value, st.FontSize, st.RootFontSize, out _) };
+        if (t.EndsWith("fr")) return new GridTrack { Fr = Num(t.Substring(0, t.Length - 2), 1) };
+        if (t is "auto" or "min-content" or "max-content") return new GridTrack { Keyword = t };
+        var l = CssValues.Length(t, st.FontSize, st.RootFontSize, out var pct);
+        if (pct != null) return new GridTrack { Percent = pct };
+        return l != null ? new GridTrack { Length = l } : new GridTrack { Keyword = "auto" };
+    }
+
+    /// <summary>grid-column / grid-row: start [/ end] with line numbers or "span N".</summary>
+    private static (int? start, int? end, int span) GridLines(string? v, string? startV, string? endV)
+    {
+        string? s0 = startV, e0 = endV;
+        if (v != null)
         {
-            int col = i % tracks.Count;
-            var cell = ItemCell(items[i], st, cols[gap > 0 ? col * 2 : col].GetValue());
-            if (rowGap > 0 && i >= tracks.Count) cell.SetPaddingTop(rowGap);
-            table.AddCell(cell);
-            if (gap > 0 && col < tracks.Count - 1) table.AddCell(new Cell().SetBorder(Border.NO_BORDER).SetPadding(0));
+            var parts = v.Split('/');
+            s0 = parts[0].Trim();
+            e0 = parts.Length > 1 ? parts[1].Trim() : null;
         }
-        ApplyBox(table, st, avail, table: true);
-        return new List<IBlockElement> { table };
+        int span = 1;
+        int? Line(string? p)
+        {
+            if (p == null || p == "auto") return null;
+            var m = Regex.Match(p, @"^span\s+(\d+)$");
+            if (m.Success) { span = Math.Max(1, int.Parse(m.Groups[1].Value)); return null; }
+            return int.TryParse(p, out var k) && k != 0 ? k : null;
+        }
+        var a = Line(s0);
+        var b = Line(e0);
+        return (a, b, span);
+    }
+
+    private List<IBlockElement> GridOf(HtmlNode n, ComputedStyle st, float avail)
+    {
+        float inner = InnerWidth(st, avail);
+        var g = new GridContainer();
+        g.Columns.AddRange(Tracks(st.Get("grid-template-columns"), st, out var rep, out var at));
+        g.AutoRepeat = rep; g.AutoRepeatAt = at;
+        g.Rows.AddRange(Tracks(st.Get("grid-template-rows"), st, out _, out _));
+        if (st.Get("grid-auto-rows") is { } ar && Tracks(ar, st, out _, out _) is { Count: > 0 } art) g.AutoRowTrack = art[0];
+        if (st.Get("grid-template-areas") is { } areas && areas.Trim() != "none")
+        {
+            g.Areas = Regex.Matches(areas, "\"([^\"]*)\"|'([^']*)'").Cast<Match>()
+                .Select(m => (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)).ToList();
+            if (g.Columns.Count == 0 && g.AutoRepeat == null && g.Areas.Count > 0)
+                for (int i = 0; i < g.Areas.Max(r => r.Length); i++) g.Columns.Add(new GridTrack { Fr = 1 });
+        }
+        (g.RowGap, g.ColumnGap) = Gaps(st, inner);
+        var place = CssValues.Tokens(st.Get("place-items") ?? "");
+        g.AlignItems = (st.Get("align-items") ?? place.FirstOrDefault() ?? "stretch").Trim().ToLowerInvariant();
+        g.JustifyItems = (st.Get("justify-items") ?? (place.Count > 1 ? place[1] : place.FirstOrDefault()) ?? "stretch").Trim().ToLowerInvariant();
+        foreach (var item in FlowItems(n))
+        {
+            var gi = new GridItem { El = ItemBox(item, st, inner) };
+            if (!item.IsText)
+            {
+                var cs = Style(item);
+                var area = cs.Get("grid-area")?.Trim();
+                if (area != null && area.Contains('/'))
+                {
+                    var p = area.Split('/').Select(x => x.Trim()).ToArray();
+                    (gi.RowStart, gi.RowEnd, gi.RowSpan) = GridLines(null, p[0], p.Length > 2 ? p[2] : null);
+                    (gi.ColStart, gi.ColEnd, gi.ColSpan) = GridLines(null, p.Length > 1 ? p[1] : null, p.Length > 3 ? p[3] : null);
+                }
+                else if (area != null && area != "auto") gi.Area = area;
+                if (cs.Get("grid-column") != null || cs.Get("grid-column-start") != null || cs.Get("grid-column-end") != null)
+                    (gi.ColStart, gi.ColEnd, gi.ColSpan) = GridLines(cs.Get("grid-column"), cs.Get("grid-column-start"), cs.Get("grid-column-end"));
+                if (cs.Get("grid-row") != null || cs.Get("grid-row-start") != null || cs.Get("grid-row-end") != null)
+                    (gi.RowStart, gi.RowEnd, gi.RowSpan) = GridLines(cs.Get("grid-row"), cs.Get("grid-row-start"), cs.Get("grid-row-end"));
+                var ps = CssValues.Tokens(cs.Get("place-self") ?? "");
+                gi.AlignSelf = (cs.Get("align-self") ?? ps.FirstOrDefault())?.Trim().ToLowerInvariant() is { } a1 && a1 != "auto" ? a1 : null;
+                gi.JustifySelf = (cs.Get("justify-self") ?? (ps.Count > 1 ? ps[1] : ps.FirstOrDefault()))?.Trim().ToLowerInvariant() is { } j1 && j1 != "auto" ? j1 : null;
+            }
+            g.Add(gi);
+        }
+        ApplyBox(g, st, avail);
+        return new List<IBlockElement> { g };
     }
 
     // ===================================================================== box model
