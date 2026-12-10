@@ -33,6 +33,7 @@ dotnet run --project tests/AIAPdfEngine.Tests                         # self-che
 dotnet run --project tests/AIAPdfEngine.Tests -- <folder-with-pdfs> [password]   # also read/extract/copy third-party PDFs
 dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink] [--acroform] [--margin pt] [--allow-dir dir] [font.ttf|fontDir ...]  # HTML CLI
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
+tools/template-check/check.sh templatesDir fontsDir   # every template: pdfHTML | Chrome mode | Chrome, page counts + word-position score (see its README)
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 ```
 Tests are a plain console app (`tests/AIAPdfEngine.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
@@ -131,6 +132,13 @@ no test framework package. Add new tests there.
   invalid (negative) widths/paddings/font sizes are dropped; `th` is centred only when the inherited text-align is the
   initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
+  Chrome specifics verified on the user's templates (Chrome mode only; tests "HTML (Chrome): ..."): `@page` padding moves the
+  content; the `@page` background image starts at the page box (inside the margins) and `cover`/`contain` refer to the
+  page-area width with zero height (cover = fit width, contain = nothing); a shorthand with one negative part is dropped
+  whole; a CSS length width is never capped at the container (it overflows); an absolutely positioned cell keeps its
+  column slot without width (`Cell.NoWidth`; its text is laid out in the column, Chrome uses its own width – only
+  visible with centred text); absolutely positioned boxes without a positioned ancestor are resolved on the measuring
+  pass (`AbsRow.Probe`) so they count for shrink-to-fit.
   Remaining known differences to Chrome: Latin kerning (Chrome kerns, AIAPdfEngine does not: ~1–2px per long word).
 - **pdfHTML mode** (the **default** of `ConverterProperties`, so code migrating from iText needs no changes; Chrome layout =
   `SetRenderingMode(HtmlRenderingMode.Chrome)`, CLI `--chrome`, used by samples 13–15, `tools/html-compare.sh` and the
@@ -182,6 +190,8 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
 - A glyph touched by any GSUB substitution is no longer default-ignorable (HarfBuzz "substituted" flag).
 - Syllable grammar quirk (verified against HarfBuzz): a broken cluster may start with one Robatic (U+17C9/17CA/17CC);
   U+17B4/17B5 = Other, U+17D3/17DD = Ygroup, U+17D9 = Placeholder.
+- A Khmer font without GSUB/GPOS (e.g. rebuilt from a PDF subset) draws subscripts as gaps in Chrome too – not a shaping
+  bug; `HtmlToPdf` warns about such files. Tests "Khmer safeguard: ..." check every bundled Khmer font for .notdef glyphs.
 - HarfBuzz prefers an Apple `morx` table if present – strip `morx/feat/prop` from a font before comparing.
 - When changing anything in `Kernel/Font/Shaping`, run `tools/shaping/compare.sh` on several Khmer fonts and the
   "Khmer shaping == HarfBuzz" tests; mismatches must stay at 0.
@@ -190,7 +200,8 @@ The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz
 1. `dotnet build` – 0 warnings.
 2. `dotnet run --project tests/AIAPdfEngine.Tests` – all pass; add a test for the new behaviour.
 3. Run affected samples; validate with `qpdf --check out.pdf` (if available).
-4. Look at the result: `pdftoppm -r 60 -png out.pdf page` and inspect the PNGs. For HTML work use `tools/html-compare.sh`
+4. Look at the result: `pdftoppm -r 60 -png out.pdf page` and inspect the PNGs. For HTML templates run
+   `tools/template-check/check.sh` before and after the change (no template may get worse). For single files use `tools/html-compare.sh`
    and compare with Chrome. Text: `pdftotext out.pdf -` must return the original (logical) text, also for Khmer.
 5. Barcodes: decode rendered PNGs (e.g. `pip install zxing-cpp`) – output must equal the input.
 

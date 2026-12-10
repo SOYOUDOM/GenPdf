@@ -152,13 +152,17 @@ internal static partial class LayoutEngine
             var root = c;
             while (root.Parent != null) root = root.Parent;
             (float, float)? icb = root.El is Document doc
-                ? (doc.GetLeftMargin(), doc.GetPageSize().GetWidth() - doc.GetLeftMargin() - doc.GetRightMargin()) : null;
+                ? (doc.GetLeftMargin(), doc.GetPageSize().GetWidth() - doc.GetLeftMargin() - doc.GetRightMargin())
+                : c.Probe != null && c.OverflowLimit is float lim ? (0f, lim - OverflowTolerance) : null;   // measuring pass: the area
             var row = new AbsRow
             {
-                Pos = abs, StaticX = x, StaticW = width, OwnWidth = c.Own(Property.WIDTH) != null, Icb = abs.Initial ? icb : null,
+                Pos = abs, StaticX = x, StaticW = width, OwnWidth = c.Own(Property.WIDTH) != null, Icb = abs.Initial ? icb : null, Probe = abs.PdfHtml ? null : c.Probe,
                 Intrinsic = () => IntrinsicNoAbs(ad, c),
                 Layout = (ax, aw) => WithEffects(ad, c, ax, aw, Frame(c, ax, aw, (ix, iw) => LayoutChildren(ad.Children, c, ix, iw)))
             };
+            // measuring pass (Chrome shrink-to-fit): a box without a positioned ancestor is only placed when drawn, so
+            // resolve it now to record how far it overflows (Chrome counts it in the document's scroll width)
+            if (row.Probe != null && row.Icb != null) row.Resolve(x, width, 0, 0, width);
             return new List<LItem> { new LRow { Height = 0, OutOfFlow = true, Abs = row } };
         }
         return WithEffects(el, c, x, width, el switch
@@ -328,7 +332,8 @@ internal static partial class LayoutEngine
         var probe = new OverflowProbe();
         var rc = new Ctx(root, null, probe, width + OverflowTolerance);
         foreach (var e in elements)
-            if (e.GetOwnProperty(Property.FIXED_POSITION) == null) LayoutBlock(e, rc, 0, width);
+            if (e.GetOwnProperty(Property.FIXED_POSITION) == null)
+                LayoutBlock(e, rc, 0, width);
         return probe.Right;
     }
 
@@ -1633,7 +1638,7 @@ internal static partial class LayoutEngine
         }
         foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
         {
-            if (t.EffectiveColspan[cell] != 1) continue;
+            if (t.EffectiveColspan[cell] != 1 || cell.NoWidth) continue;
             var (cmin, cmax, pad) = CellWidths(cell);
             // content widths round up to Blink's LayoutUnit (1/64 px) so that the text fits exactly
             max[cell.Col] = Math.Max(max[cell.Col], CeilLayoutUnit(cmax + pad));
@@ -1644,7 +1649,7 @@ internal static partial class LayoutEngine
         foreach (var cell in t.Header.Concat(t.Body).Concat(t.Footer))
         {
             int span = t.EffectiveColspan[cell];
-            if (span <= 1) continue;
+            if (span <= 1 || cell.NoWidth) continue;
             var (cmin, cmax, pad) = CellWidths(cell);
             float gaps = (span - 1) * spanGap; // spacing between the spanned columns belongs to the cell
             cmax = CeilLayoutUnit(cmax + pad) - gaps; cmin = CeilLayoutUnit(cmin + pad) - gaps;

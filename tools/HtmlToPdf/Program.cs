@@ -28,6 +28,7 @@ for (int i = 2; i < args.Length; i++)
         default:
             fp ??= new DefaultFontProvider();
             if (Directory.Exists(args[i])) fp.AddDirectory(args[i]); else fp.AddFont(args[i]);
+            foreach (var f in Directory.Exists(args[i]) ? Directory.GetFiles(args[i]) : new[] { args[i] }) WarnIfKhmerWithoutShaping(f);
             break;
     }
 }
@@ -37,3 +38,36 @@ var sw = System.Diagnostics.Stopwatch.StartNew();
 HtmlConverter.ConvertToPdf(new FileInfo(args[0]), new FileInfo(args[1]), props);
 Console.WriteLine($"{args[1]} ({sw.ElapsedMilliseconds} ms)");
 return 0;
+
+// A Khmer font without GSUB/GPOS cannot form subscripts or place vowels (browsers draw the same gaps). Such files usually
+// come from fonts extracted out of PDFs; ask for the original font file instead.
+static void WarnIfKhmerWithoutShaping(string path)
+{
+    try
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is not (".ttf" or ".otf")) return;
+        var d = File.ReadAllBytes(path);
+        int U16(int o) => d[o] << 8 | d[o + 1];
+        uint U32(int o) => (uint)(d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3]);
+        var tables = new Dictionary<string, int>();
+        for (int i = 0, n = U16(4); i < n; i++)
+            tables[System.Text.Encoding.ASCII.GetString(d, 12 + 16 * i, 4)] = (int)U32(12 + 16 * i + 8);
+        if (tables.ContainsKey("GSUB") || !tables.TryGetValue("cmap", out int cmap)) return;
+        bool khmer = false;
+        for (int i = 0, n = U16(cmap + 2); i < n && !khmer; i++)
+        {
+            int sub = cmap + (int)U32(cmap + 4 + 8 * i + 4);
+            if (U16(sub) != 4) continue;
+            int segs = U16(sub + 6) / 2;
+            for (int k = 0; k < segs && !khmer; k++)
+            {
+                int end = U16(sub + 14 + 2 * k), start = U16(sub + 16 + 2 * segs + 2 * k);
+                khmer = start <= 0x17FF && end >= 0x1780 && end != 0xFFFF;
+            }
+        }
+        if (khmer) Console.Error.WriteLine($"warning: {Path.GetFileName(path)} has Khmer characters but no GSUB table: subscripts and vowels will " +
+                                           "show gaps (in browsers too). Use the original font file, not one extracted from a PDF.");
+    }
+    catch (Exception) { /* not a font we can read: AddFont reports real problems */ }
+}

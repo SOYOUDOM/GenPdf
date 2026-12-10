@@ -269,6 +269,8 @@ public class Cell : BlockElement<Cell>
     internal UnitValue? CssWidth;
     /// <summary>HTML: an empty slot that pads a short row (no cell in the source).</summary>
     internal bool Filler;
+    /// <summary>HTML (Chrome): an absolutely positioned cell keeps its column slot but gives the column no width.</summary>
+    internal bool NoWidth;
     /// <summary>Minimum height of the cell's content box (pdfHTML: CSS height without padding and borders).</summary>
     internal float ContentMinHeight;
 

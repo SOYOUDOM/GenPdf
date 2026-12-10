@@ -43,6 +43,8 @@ internal sealed class AbsRow
     public bool OwnWidth;
     /// <summary>The initial containing block (page area x, width) when the box has no positioned ancestor.</summary>
     public (float x, float w)? Icb;
+    /// <summary>The measuring pass's overflow probe (Chrome mode): an absolute box past the page area widens the document.</summary>
+    public OverflowProbe? Probe;
 
     /// <summary>
     /// Positions the box in a containing block (padding box x, width, height; <paramref name="staticTop"/> = distance of
@@ -80,6 +82,11 @@ internal sealed class AbsRow
             float bx = items.OfType<LBlockStart>().FirstOrDefault()?.Deco?.X ?? x, bw = items.OfType<LBlockStart>().FirstOrDefault()?.Deco?.Width ?? avail;
             float shift = cbX + cbW - r.Value - (bx + bw);
             if (Math.Abs(shift) > 0.01f) items = Layout(x + shift, avail);
+        }
+        if (Probe != null)
+        {
+            var deco = items.OfType<LBlockStart>().FirstOrDefault()?.Deco;
+            Probe.Record(deco != null ? deco.X + deco.Width : x + avail);
         }
         float h = LayoutEngine.Height(items);
         float y = t ?? (b != null ? cbH - b.Value - h : staticTop);

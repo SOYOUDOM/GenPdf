@@ -179,7 +179,10 @@ a:link, a[href] { color: blue }
             var value = d.value.Contains("var(") ? cs.SubstituteVars(d.value) : d.value;
             if (value == null) continue;
             if (_pdfHtml && value.IndexOf('%') > 0) value = SpacedPercent.Replace(value, "$1%");
-            foreach (var (p, v) in Expand(d.prop, value))
+            var longhands = Expand(d.prop, value).ToList();
+            // a shorthand with one invalid part (padding: -8px 0 0 20px) is invalid as a whole: browsers drop all of it
+            if (!_pdfHtml && longhands.Any(l => IsInvalid(l.Item1, l.Item2))) continue;
+            foreach (var (p, v) in longhands)
                 if (!IsInvalid(p, v) || (_pdfHtml && p.StartsWith("padding-"))) decls.Add((d.imp, d.origin, d.spec, d.order, p, v));
         }
 

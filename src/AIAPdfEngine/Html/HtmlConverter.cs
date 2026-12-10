@@ -612,6 +612,8 @@ internal sealed partial class HtmlBuilder
         const float px = 0.75f, chromeDefault = 28;
         float l = float.IsNaN(MarginLeft) ? chromeDefault : MarginLeft, r = float.IsNaN(MarginRight) ? chromeDefault : MarginRight;
         float t = float.IsNaN(MarginTop) ? chromeDefault : MarginTop, b = float.IsNaN(MarginBottom) ? chromeDefault : MarginBottom;
+        // the content lies inside the @page padding (Chrome 131+ applies page box padding)
+        t += _pagePadding[0]; r += _pagePadding[1]; b += _pagePadding[2]; l += _pagePadding[3];
         static float Origin(float m) => MathF.Round(m / px, MidpointRounding.AwayFromZero) * px;
         static float Area(float paper, float m1, float m2) => MathF.Ceiling((ExactPaper(paper) - m1 - m2) / px - 0.01f) * px;
         MarginLeft = Origin(l);
@@ -745,13 +747,13 @@ internal sealed partial class HtmlBuilder
     }
 
     /// <summary>
-    /// pdfHTML draws the @page background (colour, then image) under the content of every page, over the whole page
-    /// box. Chrome does not print @page backgrounds, so this is done in pdfHTML mode only. The image honours
-    /// background-size cover/contain (default: natural size at 96 dpi) and is anchored at the top left.
+    /// pdfHTML and Chrome (131+) draw the @page background (colour, then image) under the content of every page; the
+    /// colour fills the whole page. The image honours background-size cover/contain (default: natural size at 96 dpi),
+    /// anchored at the top left (see the Chrome specifics below).
     /// </summary>
     private void InstallPageBackground(PdfDocument pdf)
     {
-        if (!_props.PdfHtml || (_pageBackgroundImage == null && _pageBackgroundColor == null)) return;
+        if (_pageBackgroundImage == null && _pageBackgroundColor == null) return;
         ImageData? img = null;
         if (_pageBackgroundImage != null && Fetch(_pageBackgroundImage) is { } data && ImageDataFactory.IsSupportedType(data))
             try { img = ImageDataFactory.Create(data); } catch { img = null; }
@@ -774,22 +776,36 @@ internal sealed partial class HtmlBuilder
             if (img != null)
             {
                 float iw = img.GetWidth() * CssValues.PxToPt, ih = img.GetHeight() * CssValues.PxToPt;
+                // pdfHTML: the image starts at the page corner and cover/contain refer to the whole page. Chrome (verified
+                // with Chrome 131+): it starts at the page box (inside the @page margins, padding included) and
+                // cover/contain refer to the page area's width with a zero height - cover fits the width, contain
+                // draws nothing
+                float ox = box.GetX(), top = box.GetTop(), aw = box.GetWidth(), ah = box.GetHeight();
+                if (!_props.PdfHtml)
+                {
+                    float s = box.GetWidth() / PageSize.GetWidth();   // layout units per paper point (shrink-to-fit)
+                    ox += (MarginLeft - _pagePadding[3]) * s; top -= (MarginTop - _pagePadding[0]) * s;
+                    aw = (PageSize.GetWidth() - MarginLeft - MarginRight) * s; ah = 0;
+                }
                 if (size is "cover" or "contain")
                 {
-                    float sx = box.GetWidth() / img.GetWidth(), sy = box.GetHeight() / img.GetHeight();
+                    float sx = aw / img.GetWidth(), sy = ah / img.GetHeight();
                     float k = size == "cover" ? Math.Max(sx, sy) : Math.Min(sx, sy);
                     iw = img.GetWidth() * k; ih = img.GetHeight() * k;
                 }
-                canvas.Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Clip().EndPath();
-                bool tile = repeat is "" or "repeat";
-                for (float y = box.GetTop() - ih; ; y -= ih)
+                if (iw > 0.01f && ih > 0.01f)
                 {
-                    for (float x = box.GetX(); ; x += iw)
+                    canvas.Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Clip().EndPath();
+                    bool tile = repeat is "" or "repeat";
+                    for (float y = top - ih; ; y -= ih)
                     {
-                        canvas.AddImageWithTransformationMatrix(img, iw, 0, 0, ih, x, y);
-                        if (!tile || x + iw >= box.GetRight() - 0.01f) break;
+                        for (float x = ox; ; x += iw)
+                        {
+                            canvas.AddImageWithTransformationMatrix(img, iw, 0, 0, ih, x, y);
+                            if (!tile || x + iw >= box.GetRight() - 0.01f) break;
+                        }
+                        if (!tile || y <= box.GetY() + 0.01f) break;
                     }
-                    if (!tile || y <= box.GetY() + 0.01f) break;
                 }
             }
             canvas.RestoreState();
@@ -1799,6 +1815,7 @@ internal sealed partial class HtmlBuilder
             foreach (var cell in layouts[row].Where(c => c.ColSpan == 1 && c.Col < numCols && !(fixedLayout && fromCol[c.Col])))
             {
                 var cs = Style(cell.Node);
+                if (!_props.PdfHtml && IsAbsoluteCell(cs)) continue;   // out of flow (Chrome): no width hint
                 Hint(cell.Col, cs, CellFrame(cs));
             }
 
@@ -1937,8 +1954,13 @@ internal sealed partial class HtmlBuilder
             else if (st.Length("width") is float wpt) cell.CssWidth = UnitValue.CreatePointValue(wpt);
         }
         ApplyTextProps(cell, st);
+        // Chrome blockifies an absolutely positioned cell and takes it out of the table: its column slot stays but gets
+        // no width from it (an otherwise empty column is an auto column and takes the spare width)
+        if (!_props.PdfHtml && IsAbsoluteCell(st)) cell.NoWidth = true;
         return cell;
     }
+
+    private static bool IsAbsoluteCell(ComputedStyle st) => st.Get("position") is "absolute" or "fixed";
 
     // ===================================================================== flex / grid (approximated with borderless tables)
 
@@ -2260,7 +2282,8 @@ internal sealed partial class HtmlBuilder
             {
                 if ((st.Get("box-sizing") ?? "content-box") != "border-box")
                     w += P("left") + P("right") + (BorderOf(st, "left")?.GetWidth() ?? 0) + (BorderOf(st, "right")?.GetWidth() ?? 0);
-                el.SetWidth(_props.PdfHtml ? w : Math.Min(w, avail));
+                // a length is used as given, wider than the container too (CSS 2.1 10.3.3: the box overflows)
+                el.SetWidth(w);
             }
         }
         else if (!image && !table && st.Length("max-width", avail) is float mw && mw < avail)

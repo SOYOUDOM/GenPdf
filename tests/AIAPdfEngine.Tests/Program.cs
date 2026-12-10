@@ -454,6 +454,104 @@ Test("HTML: content wider than the page is shrunk to fit (like Chrome print)", (
     Assert(Text(off) == "wide content", "no shrink");
 });
 
+// ---- Chrome-mode fixes found by comparing the user's Khmer templates with Chrome (expected values measured in Chrome 131+)
+(float x, float y) WordAt(byte[] pdf, string word, int page = 1)
+{
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(page), st);
+    var c = st.GetChunks().FirstOrDefault(k => k.Text.StartsWith(word)) ?? throw new Exception($"'{word}' not found");
+    return (c.X, c.Y);
+}
+
+Test("HTML (Chrome): content starts inside the @page padding", () =>
+{
+    var (x, _) = WordAt(Html("<!DOCTYPE html><style>@page{size:A4;margin:0;padding:40px 0 0 60px} body{margin:0;font:12px Arial}</style><p style='margin:0'>PADX</p>"), "PADX");
+    Assert(Math.Abs(x - 45) < 0.5, $"x {x} (Chrome 45)");
+});
+
+Test("HTML (Chrome): @page background image starts at the page box and 'cover' fits the page area width", () =>
+{
+    const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    string page = "<style>@page{size:A4;margin:20px;padding:30px;background-image:url('" + png + "');background-size:cover;background-repeat:no-repeat} body{margin:0}</style><p>x</p>";
+    (float w, float h, float x, float y) Cm(byte[] pdf)
+    {
+        using var d = new PdfDocument(new PdfReader(pdf));
+        var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
+        var m = System.Text.RegularExpressions.Regex.Match(ops, @"([\d.]+) 0 0 ([\d.]+) ([-\d.]+) ([-\d.]+) cm\s*/\w+ Do");
+        Assert(m.Success, "no background image drawn");
+        float F(int i) => float.Parse(m.Groups[i].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return (F(1), F(2), F(3), F(4));
+    }
+    // Chrome: x = margin (15pt), width = page area width (595 - 2 * (15 + 22.5) = 520pt); a 1x1 image is 520 x 520
+    var c = Cm(Html(page));
+    Assert(Math.Abs(c.x - 15) < 0.8 && Math.Abs(c.w - 520) < 1.5 && Math.Abs(c.h - c.w) < 0.01, $"chrome: {c}");
+    Assert(Math.Abs(c.y + c.h - (842 - 15)) < 0.8, $"chrome top: {c.y + c.h}");
+    // pdfHTML (default mode): the image covers the whole page from its corner
+    var p = Cm(Html(page, new AIAPdfEngine.Html.ConverterProperties()));
+    Assert(Math.Abs(p.x) < 0.01 && Math.Abs(p.w - 842) < 0.5, $"pdfHTML: {p}");
+});
+
+Test("HTML (Chrome): a shorthand with one negative part is dropped as a whole", () =>
+{
+    var b = Html("<!DOCTYPE html><style>@page{size:A4} body{margin:0;font:12px Arial} p{margin:0} .a{padding:-8px 0 0 40px}</style><p class=a>NEGA</p><p>PLAIN</p>");
+    float a = WordAt(b, "NEGA").x, plain = WordAt(b, "PLAIN").x;
+    Assert(Math.Abs(a - plain) < 0.01, $"padding-left 40px kept: {a} vs {plain}");
+});
+
+Test("HTML (Chrome): an absolutely positioned box past the page edge counts for shrink-to-fit", () =>
+{
+    // Chrome counts it in the document width and shrinks the page (MARK at 548.6pt; without the shrink ~ 539pt)
+    var (x, _) = WordAt(Html("<!DOCTYPE html><style>@page{size:A4} body{margin:0;font:12px Arial}</style><table style='width:100%'><tr><td style='width:100px'>logo</td>" +
+                             "<th><div style='position:absolute;width:900px'>wide</div></th></tr></table><p style='text-align:right'>MARK</p>"), "MARK");
+    Assert(Math.Abs(x - 548.6) < 1.5, $"MARK x {x} (Chrome 548.6)");
+});
+
+Test("HTML (Chrome): an absolutely positioned cell keeps its column but gives it no width", () =>
+{
+    // th.ab is out of flow: its column becomes an auto column and takes the spare 36%, so C4 starts at 80%
+    var (x, _) = WordAt(Html("<!DOCTYPE html><style>@page{size:A4;margin:0} body{margin:0;font:12px Arial} table{width:100%} th{text-align:left} .ab{position:absolute}</style>" +
+                             "<table><tr><th style='width:24%'>C1</th><td style='width:20%'>C2</td><th class=ab style='width:24%'>C3</th><td style='width:20%'>C4</td></tr></table>"), "C4");
+    Assert(Math.Abs(x - 477.15) < 1, $"C4 x {x} (Chrome 477.15)");
+});
+
+Test("HTML (Chrome): a block with a CSS width wider than its table cell overflows instead of being squeezed", () =>
+{
+    var b = Html("<!DOCTYPE html><style>@page{size:A4;margin:0} body{margin:0;font:9px Arial}</style><table style='width:100%'><tr><td style='width:100px'>x</td>" +
+                 "<th style='width:36%'><p style='width:220px;padding-left:160px'>GIA Tower, 31st Floor</p></th></tr></table>");
+    Assert(Text(b).Contains("GIA Tower, 31st Floor"), "the paragraph was squeezed onto several lines: " + Text(b));
+    var gia = WordAt(b, "GIA");
+    Assert(Math.Abs(gia.x - 476.4) < 1.5, $"GIA x {gia.x} (Chrome 476.4)");
+});
+
+// Khmer safeguard: every bundled Khmer font must shape the template titles without missing glyphs (.notdef = glyph 0) and
+// extract back to the logical text, in the default (pdfHTML) and in Chrome mode. A font without GSUB/GPOS tables
+// (e.g. one rebuilt from a PDF subset) draws subscripts as gaps in Chrome too: use the original font files.
+foreach (var fontFile in new[] { "KhmerOSmuollight.ttf", "Hanuman.ttf", "Hanumanb.ttf", "Battambang-Regular.ttf", "Battambang-Bold.ttf" })
+{
+    var path = FindUp(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts", fontFile));
+    if (path == null) continue;
+    Test($"Khmer safeguard: {fontFile} draws the template titles with no missing glyphs (both modes)", () =>
+    {
+        string[] titles = { "វិញ្ញាបនបត្រធានារ៉ាប់រង", "ទិន្នន័យបណ្ណសន្យារ៉ាប់រង", "អេ អាយ អេ (ខេមបូឌា) ឡាយហ្វ៍ អុិនសួរេន ម.ក", "តារាងអត្ថប្រយោជន៍ធានារ៉ាប់រង និងបុព្វលាភធានារ៉ាប់រង" };
+        string html = "<!DOCTYPE html><style>body{font-family:K}</style>" + string.Concat(titles.Select(t => $"<p>{t}</p>"));
+        foreach (var chrome in new[] { false, true })
+        {
+            var props = new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false).AddFont(path, "K"));
+            if (chrome) props.SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome);
+            var pdf = Html(html, props);
+            var text = Text(pdf);
+            foreach (var t in titles) Assert(text.Contains(t), $"{(chrome ? "Chrome" : "pdfHTML")}: '{t}' extracts as: {text}");
+            using var d = new PdfDocument(new PdfReader(pdf));
+            var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
+            foreach (System.Text.RegularExpressions.Match tj in System.Text.RegularExpressions.Regex.Matches(ops, @"\[([^\]]*)\]\s*TJ"))
+                foreach (System.Text.RegularExpressions.Match hex in System.Text.RegularExpressions.Regex.Matches(tj.Groups[1].Value, "<([0-9a-fA-F]+)>"))
+                    for (int i = 0; i + 4 <= hex.Groups[1].Value.Length; i += 4)
+                        Assert(hex.Groups[1].Value.Substring(i, 4) != "0000", $"{(chrome ? "Chrome" : "pdfHTML")}: .notdef glyph drawn");
+        }
+    });
+}
+
 Test("HTML: stray text inside a table row is foster-parented", () =>
 {
     var t = Text(Html("<table><tr><td>cell</td>Approved by</td></tr></table>"));
