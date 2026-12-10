@@ -20,6 +20,11 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
   `Kernel/Crypto/LegacyEncryption` (`ILegacyEncryptionAlgorithms`), implemented by the separate assembly
   `src/AIAPdfEngine.LegacyEncryption` (`LegacyEncryptionSupport.Enable()`; tests enable it). A test checks the core DLL's
   type references for banned APIs. Random values (file IDs, subset tags) = `NetCompat.RandomBytes`. See SECURITY.md.
+- **Fix behaviour, never a template** (user's standing rule): every HTML/CSS fix must implement what the HTML5/CSS specs
+  and real engines do – iText 7 pdfHTML for the default mode, Chrome for Chrome mode – for any document. Never special-case
+  a template, class name, selector or value to make one of the user's files look right. Find the general rule first
+  (minimal repro HTML + real pdfHTML/Chrome output), then implement it and test it with that repro, not with the template.
+  If the reference engine gives the same "wrong" result, the template is at fault: report it, don't patch around it.
 - Keep the iText-like public API (fluent setters returning the element, `PdfDocument/PdfWriter/Document/Paragraph/Table/Cell...`).
 - Build must stay at **0 warnings, 0 errors**. Do not break existing samples or tests.
 - Every change gets verified (see "Verification") before it is reported as done.
