@@ -12,7 +12,12 @@ public class FontProvider
     private sealed class Face
     {
         public string Family = "";
+        /// <summary>The font's legacy family name (name ID 1) when the typographic family (ID 16) differs: "Arial Black"
+        /// is also found as "Arial", "Inter Black" as "Inter" (browsers and iText match both names).</summary>
+        public string? AltFamily;
         public bool Bold, Italic, Standard;
+        /// <summary>Declared by an @font-face rule of the document.</summary>
+        public bool FontFace;
         public int Weight = 400;
         public int Stretch = 5;           // OS/2 width class, 5 = normal
         public string? Path;
@@ -22,15 +27,28 @@ public class FontProvider
         public PdfFont? Font;
     }
 
-    private readonly List<Face> _faces = new();
-    private readonly Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
+    private List<Face> _faces = new();
+    private Dictionary<string, string> _aliases = new(StringComparer.OrdinalIgnoreCase);
     // families that only look roughly like a standard font (Verdana ~ Helvetica): used when the real font is not available
-    private readonly Dictionary<string, string> _approximations = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _approximations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<Face>> _systemFaces = new(StringComparer.OrdinalIgnoreCase);
     private bool _systemFonts;
     private string _defaultFamily = "times";
 
     public FontProvider() { }
+
+    /// <summary>
+    /// A copy for one conversion: the document's @font-face fonts go into the copy, so a provider shared between
+    /// conversions never sees another document's fonts (like pdfHTML's per-document temporary font set).
+    /// </summary>
+    internal FontProvider ForDocument()
+    {
+        var copy = (FontProvider)MemberwiseClone();
+        copy._faces = new List<Face>(_faces);
+        copy._aliases = new Dictionary<string, string>(_aliases, StringComparer.OrdinalIgnoreCase);
+        copy._approximations = new Dictionary<string, string>(_approximations, StringComparer.OrdinalIgnoreCase);
+        return copy;
+    }
 
     /// <summary>Adds the 14 standard PDF fonts with the usual CSS aliases (serif, sans-serif, monospace, Arial ...).</summary>
     public FontProvider AddStandardPdfFonts()
@@ -83,7 +101,10 @@ public class FontProvider
         return this;
     }
 
-    private void AddFace(byte[] data, int index, string? family, bool? bold, bool? italic, string? path)
+    /// <summary>Registers a document's @font-face font: its family hides other fonts registered under that name.</summary>
+    internal void AddFontFace(byte[] data, string family, bool bold, bool italic) => AddFace(data, 0, family, bold, italic, null, true);
+
+    private void AddFace(byte[] data, int index, string? family, bool? bold, bool? italic, string? path, bool fontFace = false)
     {
         var ttf = new TrueTypeFont(data, index);
         string sub = ttf.SubfamilyName.ToLowerInvariant();
@@ -95,11 +116,12 @@ public class FontProvider
         var face = new Face
         {
             Family = fam.ToLowerInvariant(),
+            AltFamily = family == null && ttf.FamilyName.Length > 0 && !string.Equals(ttf.FamilyName, fam, StringComparison.OrdinalIgnoreCase) ? ttf.FamilyName.ToLowerInvariant() : null,
             Bold = bold ?? (weight >= 600 || sub.Contains("bold")),
-            Italic = italic ?? (ttf.ItalicAngle != 0 || sub.Contains("italic") || sub.Contains("oblique")),
+            Italic = italic ?? (ttf.StyleItalic || sub.Contains("italic") || sub.Contains("oblique")),
             Weight = weight,
             Stretch = ttf.WidthClass,
-            Data = data, Path = path, Index = index
+            Data = data, Path = path, Index = index, FontFace = fontFace
         };
         if (face.Bold && face.Weight < 600) face.Weight = 700;
         _faces.Add(face);
@@ -146,11 +168,14 @@ public class FontProvider
     private List<Face> Registered(string family, out string resolved)
     {
         var fam = family;
-        for (int guard = 0; guard < 4 && !_faces.Any(f => f.Family == fam) && _aliases.TryGetValue(fam, out var target); guard++) fam = target;
+        for (int guard = 0; guard < 4 && !_faces.Any(f => f.Family == fam || f.AltFamily == fam) && _aliases.TryGetValue(fam, out var target); guard++) fam = target;
         resolved = fam;
-        var faces = _faces.Where(f => f.Family == fam).ToList();
+        var faces = _faces.Where(f => f.Family == fam || f.AltFamily == fam).ToList();
         // "AIA Everest" also finds faces registered as "AIA Everest Medium", "AIA Everest Bold" ... (fonts without name ID 16)
         if (faces.Count == 0) faces = _faces.Where(f => f.Family.StartsWith(fam + " ", StringComparison.Ordinal)).ToList();
+        // an @font-face family is the document's own font: other fonts of that name are not considered (CSS Fonts 4 §4.5;
+        // pdfHTML 5 picks the @font-face font too, e.g. "AIA Everest Bold" over a folder font with that legacy family name)
+        if (faces.Any(f => f.FontFace)) faces = faces.Where(f => f.FontFace).ToList();
         return faces;
     }
 
@@ -166,8 +191,16 @@ public class FontProvider
     }
 
     /// <summary>Finds the best face of a family; tells whether bold / italic must be simulated.</summary>
-    public PdfFont? Find(string family, bool bold, bool italic, out bool simulateBold, out bool simulateItalic)
+    public PdfFont? Find(string family, bool bold, bool italic, out bool simulateBold, out bool simulateItalic) =>
+        Find(family, bold ? 700 : 400, italic, false, out simulateBold, out simulateItalic);
+
+    /// <summary>
+    /// Finds the face of a family for a numeric CSS weight: CSS font matching (weight 900 picks a Black face when the family
+    /// has one), or with <paramref name="itext"/> iText's FontSelector ranking (see <see cref="ITextScore"/>).
+    /// </summary>
+    internal PdfFont? Find(string family, int weight, bool italic, bool itext, out bool simulateBold, out bool simulateItalic)
     {
+        bool bold = weight >= 600;
         simulateBold = simulateItalic = false;
         var fam = family.Trim().Trim('"', '\'').ToLowerInvariant();
         // registered fonts (and metric-compatible standard fonts), then installed fonts, then approximations
@@ -181,7 +214,8 @@ public class FontProvider
         faces = faces.Where(f => StretchDistance(f.Stretch) == stretch).ToList();
         var styled = faces.Where(f => f.Italic == italic).ToList();
         if (styled.Count == 0) styled = faces;
-        var pick = styled.OrderBy(f => WeightDistance(f.Weight, bold ? 700 : 400)).First();
+        // OrderBy is stable: equal ranks keep the registration order (iText: ties in registration order)
+        var pick = itext ? faces.OrderByDescending(f => ITextScore(f, weight, italic)).First() : styled.OrderBy(f => WeightDistance(f.Weight, weight)).First();
         simulateBold = bold && pick.Weight < 600;
         simulateItalic = italic && !pick.Italic;
         return Load(pick);
@@ -190,17 +224,39 @@ public class FontProvider
     /// <summary>CSS font-stretch matching for "normal": narrower widths first (4, 3, ..), then wider ones.</summary>
     private static int StretchDistance(int have) => have <= 5 ? 5 - have : 10 + have;
 
-    /// <summary>CSS font matching order: for 400 try 500, then lighter, then heavier; for 700 try heavier, then lighter.</summary>
+    /// <summary>
+    /// CSS Fonts 4 font-weight matching: for 400–500 the weights up to 500 above it, then lighter ones (nearest first), then
+    /// heavier; below 400 lighter ones first, then heavier; above 500 heavier ones first, then lighter.
+    /// </summary>
     private static int WeightDistance(int have, int want)
     {
         if (have == want) return 0;
-        if (want == 400)
+        if (want >= 400 && want <= 500)
         {
-            if (have == 500) return 1;
-            return have < 400 ? 10 + (400 - have) : 2000 + have;
+            if (have > want && have <= 500) return have - want;
+            return have < want ? 1000 + (want - have) : 2000 + have;
         }
+        if (want < 400) return have < want ? want - have : 1000 + have;
         return have > want ? have - want : 1000 + (want - have);
     }
+
+    /// <summary>
+    /// iText FontSelector: weight equal +1 / 300 or more apart −1, bold wanted ±5 (an unwanted bold face −3), italic
+    /// likewise; a face is bold when it says so or is heavier than 500.
+    /// </summary>
+    private static int ITextScore(Face f, int weight, bool italic)
+    {
+        bool wantBold = weight > 500;
+        int w = f.Weight, s = 0;
+        bool fb = f.Bold || w > 500;
+        if (w == weight) s += 1; else if (Math.Abs(w - weight) >= 300) s -= 1;
+        s += wantBold ? (fb ? 5 : -5) : (fb ? -3 : 0);
+        s += italic ? (f.Italic ? 5 : -5) : (f.Italic ? -3 : 0);
+        return s;
+    }
+
+    /// <summary>True when the default family (<see cref="SetDefaultFamily"/>) has registered faces (standard fonts included).</summary>
+    internal bool HasRegisteredDefault => Registered(_defaultFamily, out _).Count > 0;
 
     public PdfFont GetDefault(bool bold, bool italic, out bool simBold, out bool simItalic) =>
         Find(_defaultFamily, bold, italic, out simBold, out simItalic) ?? Find("times", bold, italic, out simBold, out simItalic)
@@ -219,16 +275,7 @@ public class FontProvider
     /// </summary>
     internal IEnumerable<PdfFont> RankedFallbacks(IList<string> families, int weight, bool italic)
     {
-        bool wantBold = weight > 500;
-        int Score(Face f)
-        {
-            int w = f.Weight, s = 0;
-            bool fb = f.Bold || w > 500;
-            if (w == weight) s += 1; else if (Math.Abs(w - weight) >= 300) s -= 1;
-            s += wantBold ? (fb ? 5 : -5) : (fb ? -3 : 0);
-            s += italic ? (f.Italic ? 5 : -5) : (f.Italic ? -3 : 0);
-            return s;
-        }
+        int Score(Face f) => ITextScore(f, weight, italic);
         var listed = new List<Face>();
         foreach (var fam in families)
             foreach (var f in Registered(fam.Trim().Trim('"', '\'').ToLowerInvariant(), out _).OrderByDescending(Score))

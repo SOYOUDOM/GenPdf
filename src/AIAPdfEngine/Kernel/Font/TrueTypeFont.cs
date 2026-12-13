@@ -26,6 +26,9 @@ public sealed class TrueTypeFont
     public bool IsFixedPitch { get; private set; }
     public bool IsCff { get; private set; }
     public int WeightClass { get; private set; } = 400;
+    /// <summary>The style bits say italic or oblique (OS/2 fsSelection bit 0 or 9, head macStyle bit 1): what CSS font matching
+    /// (browsers) and iText's FontSelector use. The post table's italic angle alone does not make a face italic.</summary>
+    public bool StyleItalic { get; private set; }
     /// <summary>OS/2 xAvgCharWidth, scaled to 1000 (0 when absent).</summary>
     internal int AvgCharWidth;
     /// <summary>OS/2 usWidthClass: 1 ultra-condensed .. 5 normal .. 9 ultra-expanded.</summary>
@@ -90,6 +93,7 @@ public sealed class TrueTypeFont
         UnitsPerEm = U16(Data, o + 18);
         BBox = new[] { Scale(S16(Data, o + 36)), Scale(S16(Data, o + 38)), Scale(S16(Data, o + 40)), Scale(S16(Data, o + 42)) };
         _indexToLocFormat = S16(Data, o + 50);
+        if ((U16(Data, o + 44) & 2) != 0) StyleItalic = true;
     }
 
     private int _numHMetrics;
@@ -132,6 +136,7 @@ public sealed class TrueTypeFont
         int version = U16(Data, o);
         AvgCharWidth = Scale(S16(Data, o + 2));
         WeightClass = U16(Data, o + 4);
+        if (o + 64 <= Data.Length && (U16(Data, o + 62) & 0x201) != 0) StyleItalic = true;
         int wc = U16(Data, o + 6);
         if (wc is >= 1 and <= 9) WidthClass = wc;
         FsType = U16(Data, o + 8);

@@ -881,6 +881,126 @@ void Near((float X, float Y) got, float x, float y, string what) =>
 AIAPdfEngine.Html.ConverterProperties PdfHtmlProps() => new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.PdfHtml)
     .SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider(registerSystemFonts: false));
 
+(float X, float Y)? ChunkAt(byte[] pdf, string text, int page)
+{
+    using var d = new PdfDocument(new PdfReader(pdf));
+    if (page > d.GetNumberOfPages()) return null;
+    var st = new LocationTextExtractionStrategy();
+    PdfTextExtractor.GetTextFromPage(d.GetPage(page), st);
+    var c = st.GetChunks().FirstOrDefault(k => k.Text.Trim() == text);
+    return c == null ? null : (c.X, c.Y);
+}
+void On(byte[] pdf, string text, int page, float x, float y)
+{
+    var at = ChunkAt(pdf, text, page);
+    Assert(at != null, $"'{text}' not on page {page}");
+    Near(at!.Value, x, y, $"'{text}' p{page}");
+}
+
+Test("HTML pdfHTML: @page :first margins, empty blocks collapse through, inset hr (pdfHTML 5.0.2 output)", () =>
+{
+    var b = Html("<html><head><style>@page:first{margin:20px 30px} @page{margin:60px 40px} body{margin:0;font:10px Helvetica}</style></head>" +
+                 "<body><p style='margin:0'>FIRSTPAGE</p><div style='height:1200px'></div><p style='margin:0'>SECONDPAGE</p></body></html>", PdfHtmlProps());
+    On(b, "FIRSTPAGE", 1, 22.5f, 820.39f);
+    On(b, "SECONDPAGE", 2, 30, 693.76f);
+    var e = Html("<html><head><style>body{margin:0;font:10px Helvetica} p{margin:10px 0}</style></head><body><p>ONE</p><p></p><div><p></p></div>" +
+                 "<p style='margin-top:25px'>TWO</p><hr><p>THREE</p></body></html>", PdfHtmlProps());
+    On(e, "ONE", 1, 36, 791.89f);
+    On(e, "TWO", 1, 36, 764.51f);
+    On(e, "THREE", 1, 36, 739.39f);
+    // hr: default.css border-style inset, no colour = Border3D gray (212,208,200) and its darker shade
+    using var d = new PdfDocument(new PdfReader(e));
+    var content = System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes());
+    Assert(content.Contains("0.8314 0.8157 0.7843 RG") && content.Contains("0.5014 0.4919 0.473 RG"), "hr gray: " + content);
+});
+
+Test("HTML pdfHTML: split boxes repeat padding/border/margin, fixed heights continue, lines may overhang by their leading (pdfHTML 5.0.2 output)", () =>
+{
+    string lines = string.Concat(Enumerable.Range(1, 69).Select(i => $"<p style='margin:0'>Line {i}</p>"));
+    var b = Html("<html><head><style>body{margin:0;font:10px Helvetica}</style></head><body><div style='height:700px'>TALL</div>" +
+                 $"<div style='padding:20px 0;margin:15px 0;border:2px solid black'>{lines}</div><p style='margin:0'>AFTERBOX</p></body></html>", PdfHtmlProps());
+    On(b, "Line 22", 1, 37.5f, 65.51f);   // fits: only its text has to be above the reserved bottom padding/border/margin
+    On(b, "Line 23", 2, 37.5f, 771.64f);  // the continuation starts with the box's top margin, border and padding again
+    On(b, "AFTERBOX", 2, 36, 338.51f);
+    var f = Html("<html><head><style>body{margin:0;font:10px Helvetica}</style></head><body><div style='height:1000px'>top</div>" +
+                 "<div style='height:400px'>FIXED</div><p style='margin:0'>BELOW</p></body></html>", PdfHtmlProps());
+    On(f, "BELOW", 2, 36, 519.39f);       // the rest of the 400px box continues on page 2
+    string many = string.Concat(Enumerable.Range(1, 129).Select(i => $"<p style='margin:0'>{i}</p>"));
+    var m = Html($"<html><head><style>@page{{margin:36pt 36pt 40px 36pt}} body{{margin:0;font:10px Helvetica}}</style></head><body>{many}</body></html>", PdfHtmlProps());
+    On(m, "90", 1, 36, 31.76f);
+});
+
+Test("HTML pdfHTML: images keep their CSS size and overflow, header rows stay with the first body row, row spans split (pdfHTML 5.0.2 output)", () =>
+{
+    const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    var i = Html($"<html><head><style>body{{margin:0;font:10px Helvetica}} div{{width:100px}}</style></head><body><div><img src='{png}' style='width:250px;height:40px;margin:-30px'>IMGAFTER</div></body></html>", PdfHtmlProps());
+    On(i, "IMGAFTER", 1, 36, 790.76f);
+    using (var d = new PdfDocument(new PdfReader(i)))
+        Assert(System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes()).Contains("187.5 0 0 30 13.5"), "image not scaled down, pulled left by its margin");
+    string rows = string.Concat(Enumerable.Range(1, 4).Select(k => $"<tr><td>R{k}</td></tr>"));
+    var h = Html("<html><head><style>body{margin:0;font:10px Helvetica} td{padding:4px;border:1px solid black}</style></head><body><div style='height:1000px'>top</div>" +
+                 $"<table><thead><tr><td>H1</td></tr><tr><td>H2</td></tr></thead><tbody>{rows}</tbody></table></body></html>", PdfHtmlProps());
+    On(h, "H1", 2, 41.25f, 794.14f);
+    On(h, "R1", 2, 41.25f, 758.89f);
+    string span = string.Concat(Enumerable.Range(0, 6).Select(k => $"<tr>{(k == 0 ? "<td rowspan=6>SPAN</td>" : "")}<td>Y{k}</td></tr>"));
+    var r = Html("<html><head><style>body{margin:0;font:10px Helvetica} table{border-collapse:collapse} td{border:1px solid black;padding:3px}</style></head><body>" +
+                 $"<div style='height:960px'>top</div><table><tr><td>A</td><td>B</td></tr>{span}</table></body></html>", PdfHtmlProps());
+    On(r, "Y1", 1, 64.68f, 48.64f);
+    On(r, "SPAN", 1, 39, 55.58f);        // centred in the cell's part on page 1
+    On(r, "Y2", 2, 64.68f, 796.39f);
+    var c = Html("<html><head><style>body{margin:0;font:10px Helvetica} td{width:120px;text-align:center;border:1px solid black}</style></head><body>" +
+                 "<table><tr><td>Alpha <br> Bravo</td></tr></table><div style='width:200px;text-align:right'>Xray <br>Yankee</div></body></html>", PdfHtmlProps());
+    On(c, "Alpha", 1, 73.37f, 796.39f);  // the space before <br> counts for the alignment
+    On(c, "Xray", 1, 168.49f, 776.14f);
+});
+
+Test("HTML pdfHTML: fonts – unknown family uses the registered fonts (FontSelector), weight picks the face, italic = style bits", () =>
+{
+    var dir = FindUpDir(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts"));
+    if (dir == null) { Console.WriteLine("        (skipped: sample fonts not found)"); return; }
+    string FontOf(byte[] pdf, string word)
+    {
+        using var d = new PdfDocument(new PdfReader(pdf));
+        var content = System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes());
+        var fonts = d.GetPage(1).GetPdfObject().GetAsDictionary(PdfName.Resources)!.GetAsDictionary(PdfName.Font)!;
+        var names = fonts.KeySet().Select(k => fonts.GetAsDictionary(k)!.GetAsName(new PdfName("BaseFont"))!.GetValue()).ToList();
+        return string.Join(",", names);
+    }
+    // like iText's new FontProvider() + AddDirectory: no standard fonts, so no Times
+    var fp = new AIAPdfEngine.Html.FontProvider();
+    fp.AddDirectory(dir);
+    var props = new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(fp);
+    var b = Html("<p style=\"font-family:'No Such Font';font-weight:bold\">UNKNOWNBOLD</p>", props);
+    var used = FontOf(b, "UNKNOWNBOLD");
+    Assert(used.Contains("Battambang-Bold") && !used.Contains("Times"), used);
+    // Khmer OS Muol Light has an italic angle but is a regular face (OS/2 / head style bits): not chosen for italic
+    var it = Html("<p style=\"font-family:'No Such Font';font-style:italic\">ITALIC</p>", new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(fp));
+    used = FontOf(it, "ITALIC");
+    Assert(!used.Contains("Muol"), used);
+    // an @font-face family hides provider fonts of the same name (CSS Fonts 4; pdfHTML picked the @font-face font too)
+    var hanuman = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(dir, "Hanuman.ttf")));
+    var ff = Html("<html><head><style>@font-face{font-family:'Battambang';src:url(data:font/ttf;base64," + hanuman + ");font-weight:700}</style></head>" +
+                  "<body><p style=\"font-family:Battambang;font-weight:bold\">FACE</p></body></html>", new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(fp));
+    used = FontOf(ff, "FACE");
+    Assert(used.Contains("Hanuman") && !used.Contains("Battambang"), used);
+    // the @font-face font belongs to that document only: the shared provider still gives Battambang to the next one
+    used = FontOf(Html("<p style=\"font-family:Battambang;font-weight:bold\">NEXT</p>", new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(fp)), "NEXT");
+    Assert(used.Contains("Battambang-Bold") && !used.Contains("Hanuman"), used);
+    // weights 800/900 pick ExtraBold/Black and the legacy family name ("Inter Black") finds its face (when Inter is installed)
+    var inter = "/usr/share/fonts/opentype/inter";
+    if (Directory.Exists(inter) && File.Exists(Path.Combine(inter, "Inter-Black.otf")))
+    {
+        var ip = new AIAPdfEngine.Html.FontProvider();
+        foreach (var n in new[] { "Inter-Regular.otf", "Inter-Bold.otf", "Inter-ExtraBold.otf", "Inter-Black.otf" }) ip.AddFont(Path.Combine(inter, n));
+        foreach (var (css, face) in new[] { ("font-family:Inter;font-weight:900", "Inter-Black"), ("font-family:Inter;font-weight:800", "Inter-ExtraBold"),
+                                             ("font-family:Inter;font-weight:600", "Inter-Bold"), ("font-family:'Inter Black'", "Inter-Black") })
+        {
+            used = FontOf(Html($"<p style=\"{css}\">W</p>", new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(ip)), "W");
+            Assert(used.Contains(face) && !used.Replace(face, "").Contains("Inter-B"), $"{css}: {used}");
+        }
+    }
+});
+
 Test("HTML: position:relative offsets, transform, overflow clip and fixed height (pdfHTML 5.0.2 output)", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><p>A1</p><div style='position:relative;left:30px;top:20px'>REL</div>" +

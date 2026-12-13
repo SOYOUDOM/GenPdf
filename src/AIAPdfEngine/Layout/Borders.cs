@@ -20,7 +20,7 @@ namespace AIAPdfEngine.Layout.Borders
         public float GetOpacity() => opacity;
         public abstract int GetBorderType();
 
-        public const int SOLID = 0, DASHED = 1, DOTTED = 2, DOUBLE = 3, ROUND_DOTS = 4, GROOVE = 5, INSET = 6;
+        public const int SOLID = 0, DASHED = 1, DOTTED = 2, DOUBLE = 3, ROUND_DOTS = 4, GROOVE = 5, INSET = 6, OUTSET = 7, RIDGE = 8;
 
         /// <summary>Draws the border along the line (x1,y1)-(x2,y2).</summary>
         internal virtual void DrawLine(PdfCanvas canvas, float x1, float y1, float x2, float y2)
@@ -47,6 +47,9 @@ namespace AIAPdfEngine.Layout.Borders
         }
 
         protected virtual void ApplyStyle(PdfCanvas canvas) { }
+
+        /// <summary>Draws the border of one side of a box along its centre line (x1,y1)-(x2,y2).</summary>
+        internal virtual void DrawSide(PdfCanvas canvas, BorderSide side, float x1, float y1, float x2, float y2) => DrawLine(canvas, x1, y1, x2, y2);
 
         private sealed class NoBorder : Border
         {
@@ -86,6 +89,86 @@ namespace AIAPdfEngine.Layout.Borders
         public RoundDotsBorder(Color color, float width, float opacity = 1f) : base(color, width, opacity) { }
         public override int GetBorderType() => ROUND_DOTS;
         protected override void ApplyStyle(PdfCanvas c) => c.SetLineCapStyle(LineCapStyle.ROUND).SetLineDash(new[] { 0f, width * 2 }, 0);
+    }
+
+    /// <summary>The side of a box a border is drawn on.</summary>
+    internal enum BorderSide { Top, Right, Bottom, Left }
+
+    /// <summary>
+    /// iText's 3D borders (CSS inset, outset, groove, ridge): each side is drawn as an outer and an inner half, in the
+    /// border colour or a darker one (<see cref="GetDarkerColor"/>); without a colour they are gray (212, 208, 200).
+    /// </summary>
+    public abstract class Border3D : Border
+    {
+        /// <summary>The colour of a 3D border without a colour (iText).</summary>
+        public static readonly DeviceRgb GRAY = new(212, 208, 200);
+
+        protected Border3D(Color? color, float width, float opacity = 1f) : base(color ?? GRAY, width, opacity) { }
+
+        /// <summary>iText's darker shade: each component times (v − 0.33) / v, v = the largest RGB component.</summary>
+        protected Color GetDarkerColor()
+        {
+            var (r, g, b) = color.ToRgb();
+            float v = Math.Max(r, Math.Max(g, b));
+            float k = v > 0 ? Math.Max(0, (v - 0.33f) / v) : 0;
+            return new DeviceRgb(r * k, g * k, b * k);
+        }
+
+        /// <summary>Whether the outer and the inner half of a side use the darker colour.</summary>
+        private protected abstract (bool outerDark, bool innerDark) Shades(bool topOrLeft);
+
+        internal override void DrawLine(PdfCanvas canvas, float x1, float y1, float x2, float y2) => DrawSide(canvas, BorderSide.Top, x1, y1, x2, y2);
+
+        internal override void DrawSide(PdfCanvas canvas, BorderSide side, float x1, float y1, float x2, float y2)
+        {
+            if (width <= 0) return;
+            var (outerDark, innerDark) = Shades(side is BorderSide.Top or BorderSide.Left);
+            // unit normal pointing into the box
+            float nx = side == BorderSide.Left ? 1 : side == BorderSide.Right ? -1 : 0, ny = side == BorderSide.Top ? -1 : side == BorderSide.Bottom ? 1 : 0;
+            float q = width / 4, half = width / 2;
+            canvas.SaveState();
+            if (opacity < 1) canvas.SetExtGState(new PdfExtGState().SetStrokeOpacity(opacity));
+            canvas.SetLineWidth(half);
+            canvas.SetStrokeColor(outerDark ? GetDarkerColor() : color).MoveTo(x1 - nx * q, y1 - ny * q).LineTo(x2 - nx * q, y2 - ny * q).Stroke();
+            canvas.SetStrokeColor(innerDark ? GetDarkerColor() : color).MoveTo(x1 + nx * q, y1 + ny * q).LineTo(x2 + nx * q, y2 + ny * q).Stroke();
+            canvas.RestoreState();
+        }
+    }
+
+    /// <summary>CSS inset: the top and left sides darker.</summary>
+    public class InsetBorder : Border3D
+    {
+        public InsetBorder(float width) : base(null, width) { }
+        public InsetBorder(Color? color, float width, float opacity = 1f) : base(color, width, opacity) { }
+        public override int GetBorderType() => INSET;
+        private protected override (bool, bool) Shades(bool topOrLeft) => (topOrLeft, topOrLeft);
+    }
+
+    /// <summary>CSS outset: the bottom and right sides darker.</summary>
+    public class OutsetBorder : Border3D
+    {
+        public OutsetBorder(float width) : base(null, width) { }
+        public OutsetBorder(Color? color, float width, float opacity = 1f) : base(color, width, opacity) { }
+        public override int GetBorderType() => OUTSET;
+        private protected override (bool, bool) Shades(bool topOrLeft) => (!topOrLeft, !topOrLeft);
+    }
+
+    /// <summary>CSS groove: top/left outer half and bottom/right inner half darker.</summary>
+    public class GrooveBorder : Border3D
+    {
+        public GrooveBorder(float width) : base(null, width) { }
+        public GrooveBorder(Color? color, float width, float opacity = 1f) : base(color, width, opacity) { }
+        public override int GetBorderType() => GROOVE;
+        private protected override (bool, bool) Shades(bool topOrLeft) => (topOrLeft, !topOrLeft);
+    }
+
+    /// <summary>CSS ridge: top/left inner half and bottom/right outer half darker.</summary>
+    public class RidgeBorder : Border3D
+    {
+        public RidgeBorder(float width) : base(null, width) { }
+        public RidgeBorder(Color? color, float width, float opacity = 1f) : base(color, width, opacity) { }
+        public override int GetBorderType() => RIDGE;
+        private protected override (bool, bool) Shades(bool topOrLeft) => (!topOrLeft, topOrLeft);
     }
 
     public class DoubleBorder : Border

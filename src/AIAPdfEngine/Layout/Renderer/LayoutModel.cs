@@ -29,6 +29,32 @@ internal sealed class LRow : LItem
     public float NeedSpace;                        // floats: room needed below the row's position (moves to the next page)
     public int LineIndex;
     public static LRow Space(float h, bool collapsible = false) => new() { Height = h, Spacer = true, Collapsible = collapsible };
+    /// <summary>Empty space that belongs to a box's content (CSS height/min-height): what does not fit on a page continues on the next (CSS Fragmentation).</summary>
+    public bool Fragmentable;
+    /// <summary>Rows of a row-span group placed one by one when the group does not fit on the page (pdfHTML tables).</summary>
+    public List<LRow>? Parts;
+    /// <summary>Height that must fit on the page when it is less than <see cref="Height"/> (pdfHTML text lines), else 0.</summary>
+    public float FitHeight;
+    public float NeedHeight => FitHeight > 0 ? FitHeight : Height;
+}
+
+/// <summary>
+/// The top and bottom margins an element had before the HTML converter collapsed margins statically (moved a first or
+/// last child's margin into its parent, shortened a sibling's): a page's part of a split box repeats its own margins
+/// (pdfHTML, <see cref="Paginator.CloneSplitBoxes"/>), not the ones it took over from its children.
+/// </summary>
+internal static class OwnMargins
+{
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, float[]> Table = new();
+
+    /// <summary>Remembers the element's current margins unless they were remembered before.</summary>
+    public static void Remember(object e)
+    {
+        if (Table.TryGetValue(e, out _) || e is not IPropertyContainer pc) return;
+        Table.Add(e, new[] { pc.GetOwnProperty(Property.MARGIN_TOP) as float? ?? 0, pc.GetOwnProperty(Property.MARGIN_BOTTOM) as float? ?? 0 });
+    }
+
+    public static (float top, float bottom)? Of(object e) => Table.TryGetValue(e, out var m) ? (m[0], m[1]) : null;
 }
 
 /// <summary>An absolutely positioned box, laid out once its containing block is known.</summary>
@@ -50,17 +76,17 @@ internal sealed class AbsRow
     /// Positions the box in a containing block (padding box x, width, height; <paramref name="staticTop"/> = distance of
     /// its static position below the padding box top) and returns a zero-height row drawing it on a z-index layer.
     /// </summary>
-    public LRow Resolve(float cbX, float cbW, float cbH, float staticTop, float cbContentW)
+    public LRow Resolve(float cbX, float cbW, float cbH, float staticTop, float cbContentW, float pageWidthDelta = 0)
     {
         var p = Pos;
-        if (Icb is { } icb && !p.PdfHtml) { cbX = icb.x; cbW = icb.w; cbContentW = icb.w; }
+        if (Icb is { } icb && !p.PdfHtml) { cbX = icb.x; cbW = icb.w + pageWidthDelta; cbContentW = cbW; }
         float? l = p.Left?.Resolve(cbW), r = p.Right?.Resolve(cbW), t = p.Top?.Resolve(cbH), b = p.Bottom?.Resolve(cbH);
         float x, avail;
         if (l != null && r != null) { x = cbX + l.Value; avail = Math.Max(1, cbW - l.Value - r.Value); }
         else if (p.PdfHtml)
         {
             // iText: an auto width fills the containing block's content width less the offsets
-            avail = Math.Max(1, (l == null && r == null ? StaticW : cbContentW) - (l ?? 0) - (r ?? 0));
+            avail = Math.Max(1, (l == null && r == null ? StaticW + pageWidthDelta : cbContentW) - (l ?? 0) - (r ?? 0));
             x = l != null ? cbX + l.Value : r != null ? cbX + cbW - r.Value - avail : StaticX;
         }
         else
@@ -114,6 +140,8 @@ internal sealed class LBlockStart : LItem
     public float KeepHeight = -1;
     public string? Destination;
     public float X, Width;
+    /// <summary>The box's top margin, top border + padding, bottom padding + border and bottom margin (for <see cref="Paginator.CloneSplitBoxes"/>).</summary>
+    public float MarginTop, InsetTop, InsetBottom, MarginBottom;
     /// <summary>Called once the box is drawn (e.g. to draw a form control or add a form field).</summary>
     public Action<PlacedBox>? Placed;
 }
@@ -272,10 +300,10 @@ internal sealed class Deco
     public void DrawCollapsedBorders(PdfCanvas c, float top, float bottom)
     {
         float x1 = X, x2 = X + Width;
-        Top?.DrawLine(c, x1, top, x2, top);
-        Bottom?.DrawLine(c, x1, bottom, x2, bottom);
-        Left?.DrawLine(c, x1, top, x1, bottom);
-        Right?.DrawLine(c, x2, top, x2, bottom);
+        Top?.DrawSide(c, BorderSide.Top, x1, top, x2, top);
+        Bottom?.DrawSide(c, BorderSide.Bottom, x1, bottom, x2, bottom);
+        Left?.DrawSide(c, BorderSide.Left, x1, top, x1, bottom);
+        Right?.DrawSide(c, BorderSide.Right, x2, top, x2, bottom);
     }
 
     public void DrawBorders(PdfCanvas c, float top, float bottom, bool first, bool last)
@@ -288,10 +316,10 @@ internal sealed class Deco
         }
         float t = Top?.GetWidth() ?? 0, r = Right?.GetWidth() ?? 0, b = Bottom?.GetWidth() ?? 0, l = Left?.GetWidth() ?? 0;
         float x1 = X, x2 = X + Width;
-        if (first && Top != null) Top.DrawLine(c, x1, top - t / 2, x2, top - t / 2);
-        if (last && Bottom != null) Bottom.DrawLine(c, x1, bottom + b / 2, x2, bottom + b / 2);
-        Left?.DrawLine(c, x1 + l / 2, top, x1 + l / 2, bottom);
-        Right?.DrawLine(c, x2 - r / 2, top, x2 - r / 2, bottom);
+        if (first && Top != null) Top.DrawSide(c, BorderSide.Top, x1, top - t / 2, x2, top - t / 2);
+        if (last && Bottom != null) Bottom.DrawSide(c, BorderSide.Bottom, x1, bottom + b / 2, x2, bottom + b / 2);
+        Left?.DrawSide(c, BorderSide.Left, x1 + l / 2, top, x1 + l / 2, bottom);
+        Right?.DrawSide(c, BorderSide.Right, x2 - r / 2, top, x2 - r / 2, bottom);
     }
 }
 
@@ -324,6 +352,18 @@ internal sealed class DrawContext
         _scopes.RemoveAt(_scopes.Count - 1);
         Matrix = AffineTransform.Identity;
         foreach (var (_, m) in _scopes) Matrix = m.Multiply(Matrix);
+    }
+
+    /// <summary>How much wider this page's area is than the width the content was laid out at (CSS <c>@page :first</c>).</summary>
+    public float WidthDelta;
+    private bool _pageOffset;
+
+    /// <summary>Moves everything drawn on this page horizontally (a page whose left margin differs, CSS <c>@page :first</c>).</summary>
+    public void SetPageOffset(float dx)
+    {
+        if (Math.Abs(dx) < 0.001f || Page == null) return;
+        PushScope(c => c.ConcatMatrix(1, 0, 0, 1, dx, 0), AffineTransform.Translate(dx, 0));
+        _pageOffset = true;
     }
 
     /// <summary>When set (HTML), the top of the page area: text baselines are painted on whole CSS pixels below it (Chrome).</summary>
@@ -385,6 +425,8 @@ internal sealed class DrawContext
     /// <summary>Writes the deferred backgrounds (of blocks split across pages) under the page content.</summary>
     public void FlushUnder()
     {
+        // the page offset scope is still open on the page canvas; layers and under-content replay it themselves
+        if (_pageOffset) { while (_scopes.Count > 0) PopScope(); _pageOffset = false; }
         FlushLayers();
         if (_under.Count == 0) return;
         var target = Page != null ? new PdfCanvas(Page, true) : Canvas;
@@ -442,6 +484,23 @@ internal sealed class Paginator
     public bool IgnoreLineGroups;
     /// <summary>Keep collapsible margins at the top of a page/column after an automatic break (pdfHTML columns).</summary>
     public bool KeepMarginsAtBreaks;
+    /// <summary>
+    /// pdfHTML: every page's part of a box that splits is a whole box - the content of the first part stops where the
+    /// box's bottom padding, border and margin still fit, the part gets its bottom border, and the next page starts with
+    /// the box's top margin, border and padding again (iText lays each part out in an area reduced by them).
+    /// </summary>
+    public bool CloneSplitBoxes;
+
+    /// <summary>Space below the current position available to content rows (minus the open boxes' bottom parts when cloning).</summary>
+    private float Room
+    {
+        get
+        {
+            float r = Y - Bottom;
+            if (CloneSplitBoxes) foreach (var o in _open) r -= o.Start.InsetBottom + Math.Max(0, o.Start.MarginBottom);
+            return r;
+        }
+    }
     private readonly List<object> _scopes = new();   // Open and EffectOpen, outermost first
     private readonly Func<PageSize?, bool, (DrawContext ctx, float top, float bottom)>? _newPage;
     private readonly List<Open> _open = new();
@@ -469,7 +528,7 @@ internal sealed class Paginator
                     if (!Static && s.KeepTogether && !AtTop)
                     {
                         float need = s.KeepHeight >= 0 ? s.KeepHeight : s.Total;
-                        if (need > Y - Bottom + 0.01f && need <= Top - Bottom) Break(null, false);
+                        if (need > Room + 0.01f && need <= Top - Bottom) Break(null, false);
                     }
                     if (s.Destination != null && !DryRun) Ctx.AddDestination(s.Destination, s.X, Y);
                     var o = new Open { Start = s, SegTop = Y, Key = DryRun ? 0 : Ctx.NextKey() };
@@ -524,9 +583,9 @@ internal sealed class Paginator
     /// </summary>
     private void PlanLines(LineGroup g, int start)
     {
-        float avail = Y - Bottom + 0.01f, used = 0;
+        float avail = Room + 0.01f, used = 0;
         int fit = 0, rest = g.Lines.Count - start;
-        for (int i = start; i < g.Lines.Count && used + g.Lines[i].Height <= avail; i++) { used += g.Lines[i].Height; fit++; }
+        for (int i = start; i < g.Lines.Count && used + g.Lines[i].NeedHeight <= avail; i++) { used += g.Lines[i].Height; fit++; }
         if (fit >= rest) return;
         int keep = fit;
         if (rest - keep < g.Widows && fit - (rest - g.Widows) <= g.MaxMove) keep = rest - g.Widows;
@@ -547,17 +606,39 @@ internal sealed class Paginator
         if (r.Abs != null)
         {
             // no containing block in the layout (the root): the box is placed at its static position
-            r.Abs.Resolve(r.Abs.StaticX, r.Abs.StaticW, Math.Max(0, Y - Bottom), 0, r.Abs.StaticW).Draw!(Ctx, Y);
+            // its containing block is the page area, which may be wider or narrower on this page (CSS @page :first)
+            r.Abs.Resolve(r.Abs.StaticX, r.Abs.StaticW + Ctx.WidthDelta, Math.Max(0, Y - Bottom), 0, r.Abs.StaticW + Ctx.WidthDelta, Ctx.WidthDelta).Draw!(Ctx, Y);
             return;
         }
         if (r.Spacer)
         {
             if (!Static && AtTop && r.Collapsible && !_keepTopMargins) return;
+            if (!Static && r.Fragmentable)
+            {
+                float rest = r.Height;
+                while (rest > Room + 0.01f && Room > 0.01f && rest - Room <= rest)
+                {
+                    rest -= Room; Y -= Room;
+                    Break(null, false);
+                }
+                Y -= Math.Min(rest, Math.Max(0, Y - Bottom));
+                _spacerBefore = 0;
+                return;
+            }
             Y -= Static ? r.Height : Math.Min(r.Height, Math.Max(0, Y - Bottom));
             _spacerBefore = KeepMarginsAtBreaks ? r.Height : 0; // the last margin (the next box's own top margin)
             return;
         }
-        if (!Static && r.NeedSpace > 0 && r.NeedSpace > Y - Bottom + 0.01f && !AtTop && r.NeedSpace <= Top - Bottom) Break(null, false);
+        if (!Static && r.Parts != null && r.Height + r.FooterHeight > Room + 0.01f)
+        {
+            foreach (var part in r.Parts)
+            {
+                part.Header = r.Header; part.Footer = r.Footer; part.FooterHeight = r.FooterHeight;
+                PlaceRow(part);
+            }
+            return;
+        }
+        if (!Static && r.NeedSpace > 0 && r.NeedSpace > Room + 0.01f && !AtTop && r.NeedSpace <= Top - Bottom) Break(null, false);
         if (!Static && !IgnoreLineGroups && r.Group is { } g)
         {
             if (ReferenceEquals(r, _breakBefore))
@@ -568,7 +649,7 @@ internal sealed class Paginator
             }
             else if (r.LineIndex == 0) PlanLines(g, 0);
         }
-        if (!Static && r.Height + r.FooterHeight > Y - Bottom + 0.01f && !AtTop)
+        if (!Static && r.NeedHeight + r.FooterHeight > Room + 0.01f && !AtTop)
         {
             if (r.Footer != null) foreach (var f in r.Footer) { if (!DryRun) f.Draw?.Invoke(Ctx, Y); Y -= f.Height; }
             Break(null, false);
@@ -579,7 +660,7 @@ internal sealed class Paginator
         _spacerBefore = 0;
     }
 
-    private void CloseSegment(Open o, bool last)
+    private void CloseSegment(Open o, bool last, bool bottomBorder = false)
     {
         var deco = o.Start.Deco;
         if (DryRun) return;
@@ -591,7 +672,7 @@ internal sealed class Paginator
                 var d = deco;
                 Ctx.AddUnder(o.Key, c => d.DrawBackground(c, top, bottom));
             }
-            deco.DrawBorders(Ctx.Canvas, top, bottom, o.First, last);
+            deco.DrawBorders(Ctx.Canvas, top, bottom, o.First, last || bottomBorder);
         }
         if (last && o.Start.Placed != null && Ctx.Page != null)
         {
@@ -606,7 +687,17 @@ internal sealed class Paginator
         float breakY = Y;
         for (int i = _scopes.Count - 1; i >= 0; i--)
         {
-            if (_scopes[i] is Open o) CloseSegment(o, last: false);
+            if (_scopes[i] is Open o)
+            {
+                if (CloneSplitBoxes)
+                {
+                    // the part ends with the box's bottom padding and border; its bottom margin is left free
+                    Y -= o.Start.InsetBottom;
+                    CloseSegment(o, last: false, bottomBorder: true);
+                    Y -= Math.Max(0, o.Start.MarginBottom);
+                }
+                else CloseSegment(o, last: false);
+            }
             else if (!DryRun) Ctx.PopScope();
         }
         if (!DryRun) Ctx.FlushUnder();
@@ -617,7 +708,12 @@ internal sealed class Paginator
         if (KeepMarginsAtBreaks && _spacerBefore > 0) { Y -= _spacerBefore; _spacerBefore = 0; }
         foreach (var sc in _scopes)
         {
-            if (sc is Open o) { o.SegTop = Y; o.First = false; o.Eager = false; o.Key = DryRun ? 0 : Ctx.NextKey(); }
+            if (sc is Open o)
+            {
+                if (CloneSplitBoxes) Y -= Math.Max(0, o.Start.MarginTop);
+                o.SegTop = Y; o.First = CloneSplitBoxes; o.Eager = false; o.Key = DryRun ? 0 : Ctx.NextKey();
+                if (CloneSplitBoxes) Y -= o.Start.InsetTop;
+            }
             else if (sc is EffectOpen eo) { eo.BoxTop = Top + (eo.BoxTop - breakY); if (!DryRun) ApplyEffect(eo); }
         }
     }

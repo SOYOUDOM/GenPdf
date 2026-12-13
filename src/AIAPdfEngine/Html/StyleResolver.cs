@@ -131,6 +131,7 @@ legend { padding: 0 2px }
 body { margin: 0 }
 pre, tt, code, kbd, samp { font-size: 9pt; line-height: 12pt }
 a:link, a[href] { color: blue }
+hr { border-style: inset; border-width: 1px; border-top-color: initial; margin-left: auto; margin-right: auto }
 ";
 
     private readonly List<(CssRule rule, int origin)> _rules = new();

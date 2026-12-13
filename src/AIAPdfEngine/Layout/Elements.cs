@@ -214,6 +214,9 @@ public class Image : AbstractElement<Image>, ILeafElement, IBlockElement
     /// <summary>HTML images: true when the CSS width or max-width is a percentage (min-content 0 in a table cell), false for
     /// a fixed CSS size (min-content = its width); null for images not created from HTML.</summary>
     internal bool? CssCompressible;
+    /// <summary>The image keeps its size when it is wider than its container and overflows it (pdfHTML: an HTML image is
+    /// never scaled down to fit; only a percentage width or max-width depends on the container).</summary>
+    internal bool NoShrink;
 
     public Image(ImageData data) => XObject = PdfImageXObject.For(data);
     public Image(PdfImageXObject xobject) => XObject = xobject;
@@ -311,6 +314,11 @@ public class Table : BlockElement<Table>
     internal readonly List<Cell> Body = new(), Header = new(), Footer = new();
     private readonly Dictionary<List<Cell>, (int row, int col, List<bool[]> occ)> _cursor = new();
     internal bool SkipFirstHeader, SkipLastFooter;
+    /// <summary>pdfHTML: the header rows are never split from each other or from the first body row; when they do not fit
+    /// together below the content above, the table starts on the next page.</summary>
+    internal bool KeepHeaderTogether;
+    /// <summary>pdfHTML: a group of rows joined by row spans may break between its rows (else it moves as a whole).</summary>
+    internal bool SplitRowspans;
 
     /// <summary>Columns with fixed widths in points.</summary>
     public Table(float[] pointColumnWidths) : this(UnitValue.CreatePointArray(pointColumnWidths)) { }

@@ -68,6 +68,14 @@ public class Document : RootElement<Document>, IDisposable
     internal bool CssOverflow;
 
     private protected override Ctx RootCtx => CssOverflow ? new(this, null, null, ContentX + ContentWidth + LayoutEngine.OverflowTolerance) : new(this, null);
+    /// <summary>
+    /// Margins (top, right, bottom, left) of page 1 when they differ from the other pages (CSS <c>@page :first</c>, set by
+    /// the HTML converter). Page 1 gets its own top and bottom, its content is moved by the difference of the left margins
+    /// and page-level absolutely positioned boxes take its width; in-flow text keeps the width of the other pages.
+    /// </summary>
+    internal float[]? FirstPageMargins;
+    /// <summary>pdfHTML: every page's part of a split box is a whole box (see <c>Paginator.CloneSplitBoxes</c>; set by the HTML converter).</summary>
+    internal bool CloneSplitBoxes;
     private Paginator? _paginator;
     private int _pageNumber;
     private readonly List<IBlockElement> _pendingKeepWithNext = new();
@@ -125,15 +133,22 @@ public class Document : RootElement<Document>, IDisposable
         _pageNumber = _pdf.GetPageNumber(page);
         var ctx = new DrawContext(_pdf, page, new PdfCanvas(page));
         var ps = page.GetPageSize();
-        if (SnapToCssPixels) ctx.SnapTop = ps.GetTop() - _top;
-        return (ctx, ps.GetTop() - _top, ps.GetBottom() + _bottom);
+        float top = _top, bottom = _bottom;
+        if (_pageNumber == 1 && FirstPageMargins is { } f)
+        {
+            top = f[0]; bottom = f[2];
+            ctx.WidthDelta = (_left + _right) - (f[1] + f[3]);
+            ctx.SetPageOffset(f[3] - _left);
+        }
+        if (SnapToCssPixels) ctx.SnapTop = ps.GetTop() - top;
+        return (ctx, ps.GetTop() - top, ps.GetBottom() + bottom);
     }
 
     private Paginator EnsurePaginator()
     {
         if (_paginator != null) return _paginator;
         var (ctx, top, bottom) = NextPage(null, false);
-        _paginator = new Paginator(ctx, top, bottom, NextPage);
+        _paginator = new Paginator(ctx, top, bottom, NextPage) { CloneSplitBoxes = CloneSplitBoxes };
         return _paginator;
     }
 

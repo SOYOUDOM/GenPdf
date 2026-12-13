@@ -170,6 +170,19 @@ no test framework package. Add new tests there.
   `AddDirectory`); line-height applies per inline text chunk; `&nbsp;` is content; whitespace collapses across inline
   padding edges; trailing spaces don't count for max-content. HTML5 parsing: foster parenting, `<table>` inside a row
   closes the table, a cell outside a row opens an implied `<tr>`.
+  Pagination/fonts (verified on 164 repro files against pdfHTML 5.0.2): `@page :first` margins; empty blocks collapse
+  through; `hr` = inset border gray 212,208,200 + its darker shade; a box split across pages repeats its padding, border
+  and margin on every part (`Document.CloneSplitBoxes`, original own margins via `OwnMargins`), a table continuation
+  repeats its outer half border; CSS height/min-height filler continues on the next page (`LRow.Fragmentable`, both
+  modes); a line fits when its text content (iText ascent+descent) fits, the leading may overhang (`LRow.FitHeight`);
+  HTML images are never shrunk to their container (`Image.NoShrink`; % widths still resolve); thead stays with the first
+  body row (`Table.KeepHeaderTogether`); rowspan groups split at row boundaries, each page part of a spanning cell gets
+  all four borders (`Table.SplitRowspans`, `LRow.Parts`); a space before `<br>` is kept. Fonts: no face of the CSS
+  families nor of "times" → best-ranked registered face (FontSelector score); standard fonts only for an empty provider;
+  italic = OS/2/head style bits (not post italicAngle); numeric weights pick faces (800 ExtraBold, 900 Black; Chrome mode
+  = CSS Fonts 4 weight matching); the legacy family name (ID 1, "Arial Black") matches too; an @font-face family hides
+  provider fonts of that name, and @font-face fonts live in a per-conversion copy of the provider (`ForDocument`).
+  Production iText registers only its font folder (`new FontProvider()` + `AddDirectory`) – configure ours the same way.
   **Checking against real pdfHTML**: render the same HTML with iText html2pdf 5.0.2 (Java, Maven: html2pdf 5.0.2 +
   bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per
   text line. iText code (AGPL) is only read for behaviour – never copy it. Without pdfCalligraph iText neither shapes

@@ -164,10 +164,11 @@ public static class HtmlConverter
         }
         var size = scale < 1 ? new PageSize(real.GetWidth() / scale, real.GetHeight() / scale) : real;
         pdf.SetDefaultPageSize(size);
-        var doc = new Document(pdf, size) { SnapToCssPixels = !b.PdfHtml, CssOverflow = !b.PdfHtml };
+        var doc = new Document(pdf, size) { SnapToCssPixels = !b.PdfHtml, CssOverflow = !b.PdfHtml, CloneSplitBoxes = b.PdfHtml };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
+        if (b.FirstPageMargins is { } first) doc.FirstPageMargins = first.Select(m => m / scale).ToArray();
         b.InstallPageDecorations(pdf);
-        b.InstallPositioned(pdf, b.MarginLeft / scale, b.MarginBottom / scale, b.MarginRight / scale, b.MarginTop / scale);
+        b.InstallPositioned(pdf, b.MarginLeft / scale, b.MarginBottom / scale, b.MarginRight / scale, b.MarginTop / scale, doc.FirstPageMargins);
         if (scale < 1) InstallShrink(pdf, real, scale);
         if (b.Title != null) pdf.GetDocumentInfo().SetTitle(b.Title);
         foreach (var (k, v) in b.Meta)
@@ -245,17 +246,21 @@ internal sealed partial class HtmlBuilder
     public readonly List<(string, string)> Meta = new();
     private readonly Dictionary<string, List<CssDeclaration>> _marginBoxes = new();
     private readonly float[] _pagePadding = new float[4];
-    private string? _pageBackgroundImage;
-    private Color? _pageBackgroundColor;
     private readonly Dictionary<string, List<CssDeclaration>> _firstMarginBoxes = new();
     private bool _firstHasBoxes;
+    // @page :first margins and paddings (top, right, bottom, left); NaN = taken from @page
+    private readonly float[] _firstMargin = { float.NaN, float.NaN, float.NaN, float.NaN }, _firstPadding = { float.NaN, float.NaN, float.NaN, float.NaN };
+    /// <summary>Page 1's margins (top, right, bottom, left, padding included) when <c>@page :first</c> changes them, else null.</summary>
+    public float[]? FirstPageMargins;
 
     public HtmlBuilder(ConverterProperties props)
     {
         _props = props;
         SetViewport(props.PageSize ?? PageSize.A4, props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28));
-        _fonts = props.Fonts ?? new DefaultFontProvider();
-        if (!_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
+        _fonts = props.Fonts?.ForDocument() ?? new DefaultFontProvider();
+        // Chrome mode always has the standard fonts; pdfHTML uses only the provider's fonts (new FontProvider() + AddDirectory:
+        // unknown families get the best-ranked registered face, like iText's FontSelector) unless it has none at all
+        if (props.PdfHtml ? !_fonts.GetFamilies().Any() : !_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
         _baseDir = props.BaseUri ?? Directory.GetCurrentDirectory();
         // The default retriever is fixed to the base folder given by the caller; <base href> in the HTML cannot widen it.
         _retriever = props.Retriever ?? (IsRemote(_baseDir) ? null : new LocalResourceRetriever(_baseDir));
@@ -359,7 +364,7 @@ internal sealed partial class HtmlBuilder
         {
             var data = Fetch(m.Groups[1].Value, baseDir);
             if (data == null) continue;
-            try { _fonts.AddFont(data, family, bold, italic); return; } catch { /* unreadable font: try the next src */ }
+            try { _fonts.AddFontFace(data, family, bold, italic); return; } catch { /* unreadable font: try the next src */ }
         }
     }
 
@@ -597,29 +602,34 @@ internal sealed partial class HtmlBuilder
     /// </summary>
     private void ApplyPageBox()
     {
+        var given = new[] { MarginTop, MarginRight, MarginBottom, MarginLeft };
+        var all = PageBox(given, _pagePadding);
+        // @page :first: what it does not set comes from @page
+        var first = PageBox(given.Select((m, i) => float.IsNaN(_firstMargin[i]) ? m : _firstMargin[i]).ToArray(),
+            _pagePadding.Select((p, i) => float.IsNaN(_firstPadding[i]) ? p : _firstPadding[i]).ToArray());
+        (MarginTop, MarginRight, MarginBottom, MarginLeft) = (all[0], all[1], all[2], all[3]);
+        FirstPageMargins = first.Where((v, i) => Math.Abs(v - all[i]) > 0.001f).Any() ? first : null;
+    }
+
+    /// <summary>The page area's margins (top, right, bottom, left) for the given @page margins (NaN = default) and paddings.</summary>
+    private float[] PageBox(float[] margin, float[] padding)
+    {
         if (_props.PdfHtml)
         {
-            // pdfHTML: 36pt default margins (iText's Document default), used as they are
+            // pdfHTML: 36pt default margins (iText's Document default), used as they are; the content is laid out
+            // inside the @page padding box (PageContextProcessor.computeLayoutMargins)
             const float itext = 36;
-            if (float.IsNaN(MarginLeft)) MarginLeft = itext;
-            if (float.IsNaN(MarginRight)) MarginRight = itext;
-            if (float.IsNaN(MarginTop)) MarginTop = itext;
-            if (float.IsNaN(MarginBottom)) MarginBottom = itext;
-            // pdfHTML lays the content out inside the @page padding box (PageContextProcessor.computeLayoutMargins)
-            MarginTop += _pagePadding[0]; MarginRight += _pagePadding[1]; MarginBottom += _pagePadding[2]; MarginLeft += _pagePadding[3];
-            return;
+            return margin.Select((m, i) => (float.IsNaN(m) ? itext : m) + padding[i]).ToArray();
         }
         const float px = 0.75f, chromeDefault = 28;
-        float l = float.IsNaN(MarginLeft) ? chromeDefault : MarginLeft, r = float.IsNaN(MarginRight) ? chromeDefault : MarginRight;
-        float t = float.IsNaN(MarginTop) ? chromeDefault : MarginTop, b = float.IsNaN(MarginBottom) ? chromeDefault : MarginBottom;
         // the content lies inside the @page padding (Chrome 131+ applies page box padding)
-        t += _pagePadding[0]; r += _pagePadding[1]; b += _pagePadding[2]; l += _pagePadding[3];
+        float t = (float.IsNaN(margin[0]) ? chromeDefault : margin[0]) + padding[0], r = (float.IsNaN(margin[1]) ? chromeDefault : margin[1]) + padding[1];
+        float b = (float.IsNaN(margin[2]) ? chromeDefault : margin[2]) + padding[2], l = (float.IsNaN(margin[3]) ? chromeDefault : margin[3]) + padding[3];
         static float Origin(float m) => MathF.Round(m / px, MidpointRounding.AwayFromZero) * px;
         static float Area(float paper, float m1, float m2) => MathF.Ceiling((ExactPaper(paper) - m1 - m2) / px - 0.01f) * px;
-        MarginLeft = Origin(l);
-        MarginTop = Origin(t);
-        MarginRight = Math.Max(0, PageSize.GetWidth() - MarginLeft - Area(PageSize.GetWidth(), l, r));
-        MarginBottom = Math.Max(0, PageSize.GetHeight() - MarginTop - Area(PageSize.GetHeight(), t, b));
+        float left = Origin(l), top = Origin(t);
+        return new[] { top, Math.Max(0, PageSize.GetWidth() - left - Area(PageSize.GetWidth(), l, r)),
+            Math.Max(0, PageSize.GetHeight() - top - Area(PageSize.GetHeight(), t, b)), left };
     }
 
     /// <summary>The PageSize constants are ISO sizes rounded to whole points (A4 = 595 x 842); Chrome uses the exact millimetres.</summary>
@@ -636,14 +646,25 @@ internal sealed partial class HtmlBuilder
         {
             var target = rule.Pseudo == "first" ? _firstMarginBoxes : _marginBoxes;
             if (rule.Pseudo == "first") _firstHasBoxes = true;
+            if (rule.Pseudo == "first")
+            {
+                foreach (var d in rule.Declarations)
+                    foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value))
+                    {
+                        var len = CssValues.Length(v, 12, 12, out var pct);
+                        if (pct != null) len = pct.Value / 100f * PageSize.GetWidth();
+                        if (len == null) continue;
+                        int side = p.EndsWith("-top") ? 0 : p.EndsWith("-right") ? 1 : p.EndsWith("-bottom") ? 2 : p.EndsWith("-left") ? 3 : -1;
+                        if (side < 0) continue;
+                        if (p.StartsWith("margin-")) _firstMargin[side] = len.Value;
+                        else if (p.StartsWith("padding-")) _firstPadding[side] = len.Value;
+                    }
+            }
             if (rule.Pseudo is null)
             {
                 foreach (var d in rule.Declarations)
                 {
                     if (d.Property == "size") PageSize = ParsePageSize(d.Value) ?? PageSize;
-                    else if (d.Property is "background-image" or "background") _pageBackgroundImage = PageBackgroundUrl(d.Value) ?? _pageBackgroundImage;
-                    if (d.Property is "background-color" or "background" && CssValues.ParseColor(d.Property == "background" ? d.Value.Split(' ').FirstOrDefault(t => CssValues.ParseColor(t, out _) != null) : d.Value, out var pa) is { } pc && pa > 0)
-                        _pageBackgroundColor = pc;
                     foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value))
                     {
                         var len = CssValues.Length(v, 12, 12, out var pct);
@@ -746,57 +767,77 @@ internal sealed partial class HtmlBuilder
         return m.Success ? m.Groups[2].Value.Trim() : null;
     }
 
+    /// <summary>The declarations of the @page rules for page 1 (<c>@page :first</c> after <c>@page</c>) or the other pages.</summary>
+    private List<CssDeclaration> PageDeclarations(bool first)
+    {
+        var list = _pageSheet.PageRules.Where(r => r.Pseudo == null).SelectMany(r => r.Declarations).ToList();
+        if (first) list.AddRange(_pageSheet.PageRules.Where(r => r.Pseudo == "first").SelectMany(r => r.Declarations));
+        return list;
+    }
+
+    private sealed class PageBackground
+    {
+        public Color? Color;
+        public ImageData? Image;
+        public BackgroundImage? Css;
+        public string Size = "", Repeat = "";
+    }
+
+    private PageBackground? PageBackgroundOf(List<CssDeclaration> decls)
+    {
+        var st = new ComputedStyle(null);
+        foreach (var d in decls) foreach (var (p, v) in StyleResolver.Expand(d.Property, d.Value)) st.Specified[p] = v;
+        var bg = new PageBackground();
+        if (st.Get("background-color") is { } cv && CssValues.ParseColor(cv, out var alpha) is { } color && alpha > 0) bg.Color = color;
+        if (st.Get("background-image") is { } iv && PageBackgroundUrl(iv) is { Length: > 0 } url && Fetch(url) is { } data && ImageDataFactory.IsSupportedType(data))
+            try { bg.Image = ImageDataFactory.Create(data); } catch { bg.Image = null; }
+        if (bg.Image != null && _props.PdfHtml) bg.Css = BackgroundImageOf(st, PageSize.GetWidth());
+        bg.Size = (st.Get("background-size") ?? "").Trim().ToLowerInvariant();
+        bg.Repeat = (st.Get("background-repeat") ?? "").Trim().ToLowerInvariant();
+        return bg.Color == null && bg.Image == null ? null : bg;
+    }
+
     /// <summary>
     /// pdfHTML and Chrome (131+) draw the @page background (colour, then image) under the content of every page; the
-    /// colour fills the whole page. The image honours background-size cover/contain (default: natural size at 96 dpi),
-    /// anchored at the top left (see the Chrome specifics below).
+    /// colour fills the whole page. pdfHTML paints the image like any CSS background whose positioning area is the whole
+    /// page (background-size lengths/percentages/cover/contain, -position, -repeat; verified with pdfHTML 5.0.2); page 1
+    /// takes <c>@page :first</c> into account. Chrome: see the specifics below.
     /// </summary>
     private void InstallPageBackground(PdfDocument pdf)
     {
-        if (_pageBackgroundImage == null && _pageBackgroundColor == null) return;
-        ImageData? img = null;
-        if (_pageBackgroundImage != null && Fetch(_pageBackgroundImage) is { } data && ImageDataFactory.IsSupportedType(data))
-            try { img = ImageDataFactory.Create(data); } catch { img = null; }
-        if (img == null && _pageBackgroundColor == null) return;
-        string size = "", repeat = "";
-        foreach (var rule in _pageSheet.PageRules.Where(r => r.Pseudo == null))
-            foreach (var d in rule.Declarations)
-            {
-                if (d.Property == "background-size") size = d.Value.Trim().ToLowerInvariant();
-                else if (d.Property == "background-repeat") repeat = d.Value.Trim().ToLowerInvariant();
-            }
+        var others = PageBackgroundOf(PageDeclarations(first: false));
+        var firstPage = _pageSheet.PageRules.Any(r => r.Pseudo == "first") ? PageBackgroundOf(PageDeclarations(first: true)) : others;
+        if (others == null && firstPage == null) return;
         pdf.AddEventHandler(PdfDocumentEvent.END_PAGE, e =>
         {
             var page = e.GetPage();
+            var bg = e.GetDocument().GetPageNumber(page) == 1 ? firstPage : others;
+            if (bg == null) return;
             var box = page.GetPageSize();
             var canvas = new PdfCanvas(page, true);
             canvas.SaveState();
-            if (_pageBackgroundColor != null)
-                canvas.SetFillColor(_pageBackgroundColor).Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Fill();
-            if (img != null)
+            if (bg.Color != null)
+                canvas.SetFillColor(bg.Color).Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Fill();
+            if (bg.Css != null)
+                bg.Css.Draw(canvas, box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight(), box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight());
+            else if (bg.Image is { } img)
             {
+                // Chrome (verified with Chrome 131+): the image starts at the page box (inside the @page margins, padding
+                // included) and cover/contain refer to the page area's width with a zero height - cover fits the width,
+                // contain draws nothing; otherwise it has its natural size at 96 dpi
                 float iw = img.GetWidth() * CssValues.PxToPt, ih = img.GetHeight() * CssValues.PxToPt;
-                // pdfHTML: the image starts at the page corner and cover/contain refer to the whole page. Chrome (verified
-                // with Chrome 131+): it starts at the page box (inside the @page margins, padding included) and
-                // cover/contain refer to the page area's width with a zero height - cover fits the width, contain
-                // draws nothing
-                float ox = box.GetX(), top = box.GetTop(), aw = box.GetWidth(), ah = box.GetHeight();
-                if (!_props.PdfHtml)
+                float s = box.GetWidth() / PageSize.GetWidth();   // layout units per paper point (shrink-to-fit)
+                float ox = box.GetX() + (MarginLeft - _pagePadding[3]) * s, top = box.GetTop() - (MarginTop - _pagePadding[0]) * s;
+                float aw = (PageSize.GetWidth() - MarginLeft - MarginRight) * s;
+                if (bg.Size is "cover" or "contain")
                 {
-                    float s = box.GetWidth() / PageSize.GetWidth();   // layout units per paper point (shrink-to-fit)
-                    ox += (MarginLeft - _pagePadding[3]) * s; top -= (MarginTop - _pagePadding[0]) * s;
-                    aw = (PageSize.GetWidth() - MarginLeft - MarginRight) * s; ah = 0;
-                }
-                if (size is "cover" or "contain")
-                {
-                    float sx = aw / img.GetWidth(), sy = ah / img.GetHeight();
-                    float k = size == "cover" ? Math.Max(sx, sy) : Math.Min(sx, sy);
+                    float k = bg.Size == "cover" ? aw / img.GetWidth() : 0;
                     iw = img.GetWidth() * k; ih = img.GetHeight() * k;
                 }
                 if (iw > 0.01f && ih > 0.01f)
                 {
                     canvas.Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Clip().EndPath();
-                    bool tile = repeat is "" or "repeat";
+                    bool tile = bg.Repeat is "" or "repeat";
                     for (float y = top - ih; ; y -= ih)
                     {
                         for (float x = ox; ; x += iw)
@@ -836,8 +877,9 @@ internal sealed partial class HtmlBuilder
                 var para = new Paragraph();
                 AddRun(para, text, st, null);
                 bool top = name.StartsWith("top"), left = name.EndsWith("left"), right = name.EndsWith("right");
-                float x = left ? MarginLeft : right ? size.GetWidth() - MarginRight : size.GetWidth() / 2;
-                float y = top ? size.GetTop() - MarginTop / 2 : MarginBottom / 2;
+                var m = n == 1 && FirstPageMargins is { } fm ? fm : new[] { MarginTop, MarginRight, MarginBottom, MarginLeft };
+                float x = left ? m[3] : right ? size.GetWidth() - m[1] : size.GetWidth() / 2;
+                float y = top ? size.GetTop() - m[0] / 2 : m[2] / 2;
                 var align = left ? TextAlignment.LEFT : right ? TextAlignment.RIGHT : TextAlignment.CENTER;
                 canvas.ShowTextAligned(para, x, y, align, VerticalAlignment.MIDDLE);
             }
@@ -916,7 +958,7 @@ internal sealed partial class HtmlBuilder
 
     // ===================================================================== fonts
 
-    private readonly Dictionary<(string, bool, bool), (PdfFont font, bool sb, bool si, PdfFont[] fallbacks)> _fontCache = new();
+    private readonly Dictionary<(string, int, bool), (PdfFont font, bool sb, bool si, PdfFont[] fallbacks)> _fontCache = new();
 
     private (PdfFont font, bool simBold, bool simItalic, PdfFont[] fallbacks) FontFor(ComputedStyle st)
     {
@@ -924,7 +966,11 @@ internal sealed partial class HtmlBuilder
         bool bold = st.IsBold, italic = st.IsItalic;
         // pdfHTML does not compute relative weights: "bolder" / "lighter" select the normal face (FontCharacteristicsUtils)
         if (_props.PdfHtml && (st.Get("font-weight") ?? "").Trim().ToLowerInvariant() is "bolder" or "lighter") bold = false;
-        var key = (families, bold, italic);
+        // the numeric weight picks the face (900 = a Black face when the family has one); "bolder" in Chrome mode = bold
+        int weight = CssWeight(st, bold);
+        if (bold && weight < 600) weight = 700;
+        if (!bold && weight >= 600) weight = 400;
+        var key = (families, weight, italic);
         if (_fontCache.TryGetValue(key, out var c)) return c;
         PdfFont? primary = null;
         bool sb = false, si = false;
@@ -932,16 +978,21 @@ internal sealed partial class HtmlBuilder
         var names = _props.PdfHtml ? ITextFontFamilies(families) : CssParser.SplitTopLevel(families, ',').Select(CssValues.Unquote).ToList();
         foreach (var fam in names)
         {
-            var f = _fonts.Find(fam, bold, italic, out var b1, out var i1);
+            var f = _fonts.Find(fam, weight, italic, _props.PdfHtml, out var b1, out var i1);
             if (f == null) continue;
             if (primary == null) { primary = f; sb = b1; si = i1; }
             else if (!fallbacks.Contains(f)) fallbacks.Add(f);
         }
+        // pdfHTML (FontSelector): without a registered face of the listed families or of the default family ("times", a
+        // standard font when those are registered), the best-ranked registered face is used (new FontProvider() +
+        // AddDirectory: an unknown family is drawn with the registered fonts, not with Times)
+        if (primary == null && _props.PdfHtml && !_fonts.HasRegisteredDefault)
+            primary = _fonts.RankedFallbacks(names, weight, italic).FirstOrDefault();
         primary ??= _fonts.GetDefault(bold, italic, out sb, out si);
         if (_props.PdfHtml) sb = false; // pdfHTML uses the regular face as it is when a family has no bold face
         // registered embedded fonts (e.g. a Khmer font) and the standard fonts cover remaining characters
         var more = _props.PdfHtml
-            ? _fonts.RankedFallbacks(names, CssWeight(st, bold), italic)
+            ? _fonts.RankedFallbacks(names, weight, italic)
             : _fonts.EmbeddedFallbacks(bold).Concat(_fonts.StandardFallbacks());
         foreach (var f in more)
             if (f != primary && !fallbacks.Contains(f)) fallbacks.Add(f);
@@ -1581,6 +1632,7 @@ internal sealed partial class HtmlBuilder
             if (st.Get("height") is not (null or "auto") && st.Length("height") is float fh) img.SetHeight(fh);
         }
         img.CssCompressible = pctW != null || pctMax;
+        img.NoShrink = _props.PdfHtml && !img.CssCompressible.Value;
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
         if (opacity < 1) img.SetOpacity(opacity);
         return img;
@@ -1644,6 +1696,14 @@ internal sealed partial class HtmlBuilder
 
     private IBlockElement Hr(ComputedStyle st, float avail)
     {
+        if (_props.PdfHtml)
+        {
+            // pdfHTML: an empty block with the hr's borders (default.css: 1px inset, gray without a border colour)
+            var d = new Div();
+            ApplyBox(d, st, avail, hr: true);
+            if (st.Get("margin-left") == "auto" && st.Get("margin-right") == "auto") d.SetHorizontalAlignment(HorizontalAlignment.CENTER);
+            return d;
+        }
         float width = st.Length("border-top-width") ?? 0.75f;
         if ((st.Get("border-top-style") ?? "solid") == "none") width = st.Length("height") ?? 0;
         var color = st.Color("border-top-color") ?? st.Color("background-color") ?? st.Color("color") ?? new DeviceRgb(0xA0, 0xA0, 0xA0);
@@ -1829,7 +1889,7 @@ internal sealed partial class HtmlBuilder
         if (_props.PdfHtml)
         {
             // pdfHTML: iText's own column algorithm, fed with the cell and <col> widths (TableWidths)
-            table = new Table(numCols) { ITextWidths = true, ITextFixedLayout = fixedLayout };
+            table = new Table(numCols) { ITextWidths = true, ITextFixedLayout = fixedLayout, KeepHeaderTogether = true, SplitRowspans = true };
             var cols = new UnitValue?[numCols];
             for (int i = 0; i < numCols; i++)
                 if (fromCol[i]) cols[i] = colW[i].pct is float cp ? UnitValue.CreatePercentValue(cp) : colW[i].pt is float cpt ? UnitValue.CreatePointValue(cpt) : null;
@@ -1892,7 +1952,7 @@ internal sealed partial class HtmlBuilder
             // collapsing border model: tables have no padding; the table border merges into the outer cell borders
             table.SetPaddings(0, 0, 0, 0);
             Border? Wider(Border? a, Border? b) => a == null ? b : b == null ? a : b.GetWidth() > a.GetWidth() ? b : a;
-            Border? bt = BorderOf(st, "top"), bb = BorderOf(st, "bottom"), bl = BorderOf(st, "left"), br = BorderOf(st, "right");
+            Border? bt = BorderOf(st, "top", _props.PdfHtml), bb = BorderOf(st, "bottom", _props.PdfHtml), bl = BorderOf(st, "left", _props.PdfHtml), br = BorderOf(st, "right", _props.PdfHtml);
             foreach (var (cell, top, bottom, left, right) in edgeCells)
             {
                 Border? Own(Property prop) => cell.GetOwnProperty(prop) is Border b && b.GetWidth() > 0 ? b : null;
@@ -1931,10 +1991,10 @@ internal sealed partial class HtmlBuilder
             if (blocks[^1].GetOwnProperty(Property.MARGIN_BOTTOM) is float) blocks[^1].SetProperty(Property.MARGIN_BOTTOM, 0f);
         }
         cell.SetPaddings(st.Length("padding-top", avail) ?? 0.75f, st.Length("padding-right", avail) ?? 0.75f, st.Length("padding-bottom", avail) ?? 0.75f, st.Length("padding-left", avail) ?? 0.75f);
-        cell.SetBorderTop(BorderOf(st, "top") ?? Border.NO_BORDER);
-        cell.SetBorderRight(BorderOf(st, "right") ?? Border.NO_BORDER);
-        cell.SetBorderBottom(BorderOf(st, "bottom") ?? Border.NO_BORDER);
-        cell.SetBorderLeft(BorderOf(st, "left") ?? Border.NO_BORDER);
+        cell.SetBorderTop(BorderOf(st, "top", _props.PdfHtml) ?? Border.NO_BORDER);
+        cell.SetBorderRight(BorderOf(st, "right", _props.PdfHtml) ?? Border.NO_BORDER);
+        cell.SetBorderBottom(BorderOf(st, "bottom", _props.PdfHtml) ?? Border.NO_BORDER);
+        cell.SetBorderLeft(BorderOf(st, "left", _props.PdfHtml) ?? Border.NO_BORDER);
         var bg = st.Color("background-color", out var ba) ?? (rowStyle.Specified.ContainsKey("background-color") ? rowStyle.Color("background-color", out ba) : null);
         if (bg != null && ba > 0) cell.SetBackgroundColor(bg, ba);
         if (BackgroundImageOf(st, avail) is { } cbi) cell.SetBackgroundImage(cbi);
@@ -2231,13 +2291,29 @@ internal sealed partial class HtmlBuilder
         return Math.Max(10, Math.Min(w, avail));
     }
 
-    internal static Border? BorderOf(ComputedStyle st, string side)
+    /// <param name="pdfHtml">
+    /// pdfHTML: inset/outset/groove/ridge are iText's two-tone 3D borders; a border without a colour takes the element's
+    /// colour, and without one (always for hr) iText's default: black, gray (212, 208, 200) for 3D borders.
+    /// </param>
+    internal static Border? BorderOf(ComputedStyle st, string side, bool pdfHtml = false, bool hr = false)
     {
         var style = (st.Get($"border-{side}-style") ?? "none").ToLowerInvariant();
         if (style is "none" or "hidden") return null;
         float width = CssValues.Length(st.Get($"border-{side}-width") ?? "medium", st.FontSize, st.RootFontSize, out _) ?? 2.25f;
         if (width <= 0) return null;
-        var color = st.Color($"border-{side}-color", out var alpha) ?? st.Color("color") ?? ColorConstants.BLACK;
+        if (pdfHtml && style is "inset" or "outset" or "groove" or "ridge")
+        {
+            var c3 = st.Color($"border-{side}-color", out var a3) ?? (hr ? null : st.Color("color", out a3));
+            if (c3 == null) a3 = 1;
+            return style switch
+            {
+                "inset" => new InsetBorder(c3, width, a3),
+                "outset" => new OutsetBorder(c3, width, a3),
+                "groove" => new GrooveBorder(c3, width, a3),
+                _ => new RidgeBorder(c3, width, a3)
+            };
+        }
+        var color = st.Color($"border-{side}-color", out var alpha) ?? (hr && pdfHtml ? null : st.Color("color")) ?? ColorConstants.BLACK;
         if (style is "inset" or "groove" && (side is "top" or "left") || style is "outset" or "ridge" && (side is "bottom" or "right"))
         {
             var (r, g, b) = color.ToRgb();
@@ -2252,7 +2328,7 @@ internal sealed partial class HtmlBuilder
         };
     }
 
-    private void ApplyBox<T>(T el, ComputedStyle st, float avail, bool image = false, bool table = false, bool isBody = false) where T : ElementPropertyContainer<T>
+    private void ApplyBox<T>(T el, ComputedStyle st, float avail, bool image = false, bool table = false, bool isBody = false, bool hr = false) where T : ElementPropertyContainer<T>
     {
         float M(string side) => st.Get($"margin-{side}") == "auto" ? 0 : st.Length($"margin-{side}", avail) ?? 0;
         float P(string side) => st.Length($"padding-{side}", avail) ?? 0;
@@ -2260,7 +2336,7 @@ internal sealed partial class HtmlBuilder
         if (!image) el.SetPaddings(P("top"), P("right"), P("bottom"), P("left"));
         foreach (var side in new[] { "top", "right", "bottom", "left" })
         {
-            var b = BorderOf(st, side);
+            var b = BorderOf(st, side, _props.PdfHtml, hr);
             if (b == null) continue;
             switch (side)
             {
@@ -2371,7 +2447,7 @@ internal sealed partial class HtmlBuilder
     private readonly List<(Div box, AbsPosition pos, bool everyPage)> _pageBoxes = new();
 
     /// <summary>Draws the page-level positioned boxes relative to the page area (x, y = bottom left, w, h).</summary>
-    public void InstallPositioned(PdfDocument pdf, float left, float bottom, float right, float top)
+    public void InstallPositioned(PdfDocument pdf, float left, float bottom, float right, float top, float[]? firstPage = null)
     {
         if (_pageBoxes.Count == 0) return;
         var boxes = _pageBoxes.ToList();
@@ -2380,7 +2456,9 @@ internal sealed partial class HtmlBuilder
             var page = e.GetPage();
             int n = e.GetDocument().GetPageNumber(page);
             var size = page.GetPageSize();
-            var area = new Rectangle(left, bottom, size.GetWidth() - left - right, size.GetHeight() - top - bottom);
+            var area = n == 1 && firstPage is { } f   // page 1's area (@page :first): top, right, bottom, left
+                ? new Rectangle(f[3], f[2], size.GetWidth() - f[3] - f[1], size.GetHeight() - f[0] - f[2])
+                : new Rectangle(left, bottom, size.GetWidth() - left - right, size.GetHeight() - top - bottom);
             var cb = new Div();
             cb.ContainingBlock = true;
             cb.SetMargin(0).SetPadding(0).SetMinHeight(area.GetHeight());
@@ -2506,14 +2584,47 @@ internal sealed partial class HtmlBuilder
 
     private string? _currentId(ComputedStyle st) => _nodeOf.TryGetValue(st, out var n) && n.Id.Length > 0 ? n.Id : null;
 
+    /// <summary>
+    /// A block without content, height, padding or border (an empty <c>&lt;p&gt;&lt;/p&gt;</c>): its top and bottom margins
+    /// collapse with each other and with the next sibling's top margin (CSS 2.1 8.3.1; Chrome and pdfHTML).
+    /// </summary>
+    private static bool CollapsesThrough(IBlockElement b)
+    {
+        if (b is not (Paragraph or Div) || b is Div { Abs: not null } or Div { OutOfFlow: true } || IsFloat(b)) return false;
+        if (b is Paragraph p ? p.GetChildren().Count > 0 : ((Div)b).GetChildren().Any(k => k is not IBlockElement kb || !CollapsesThrough(kb))) return false;
+        foreach (var prop in new[] { Property.PADDING_TOP, Property.PADDING_BOTTOM, Property.HEIGHT, Property.MIN_HEIGHT })
+            if (b.GetOwnProperty(prop) is float f && f > 0 || b.GetOwnProperty(prop) is UnitValue u && u.GetValue() > 0) return false;
+        foreach (var prop in new[] { Property.BORDER_TOP, Property.BORDER_BOTTOM })
+            if (b.GetOwnProperty(prop) is Border br && br.GetWidth() > 0) return false;
+        return true;
+    }
+
     /// <summary>CSS collapsing of vertical margins between adjacent siblings.</summary>
     private static void CollapseSiblingMargins(List<IBlockElement> blocks)
     {
+        foreach (var b in blocks) OwnMargins.Remember(b);
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (!CollapsesThrough(blocks[i])) continue;
+            float m = Math.Max(blocks[i].GetOwnProperty(Property.MARGIN_TOP) as float? ?? 0, blocks[i].GetOwnProperty(Property.MARGIN_BOTTOM) as float? ?? 0);
+            if (m <= 0) continue;
+            int k = i + 1;
+            while (k < blocks.Count && IsFloat(blocks[k])) k++;
+            blocks[i].SetProperty(Property.MARGIN_BOTTOM, 0f);
+            if (k < blocks.Count && blocks[k] is not AreaBreak)
+            {
+                blocks[i].SetProperty(Property.MARGIN_TOP, 0f);
+                blocks[k].SetProperty(Property.MARGIN_TOP, Math.Max(blocks[k].GetOwnProperty(Property.MARGIN_TOP) as float? ?? 0, m));
+            }
+            else blocks[i].SetProperty(Property.MARGIN_TOP, m);
+        }
         for (int i = 1; i < blocks.Count; i++)
         {
             // floats do not take part: an in-flow block collapses with the previous in-flow block
+            // an empty block that passed its margins on is skipped too
             int j = i - 1;
-            while (j > 0 && IsFloat(blocks[j])) j--;
+            while (j > 0 && (IsFloat(blocks[j]) || CollapsesThrough(blocks[j]) && blocks[j].GetOwnProperty(Property.MARGIN_TOP) is 0f or null
+                && blocks[j].GetOwnProperty(Property.MARGIN_BOTTOM) is 0f or null)) j--;
             if (blocks[i] is AreaBreak || blocks[j] is AreaBreak || IsFloat(blocks[i]) || IsFloat(blocks[j])) continue;
             if (blocks[j].GetOwnProperty(Property.MARGIN_BOTTOM) is float prevB && blocks[i].GetOwnProperty(Property.MARGIN_TOP) is float curT
                 && prevB > 0 && curT > 0)
@@ -2527,6 +2638,8 @@ internal sealed partial class HtmlBuilder
     private void CollapseIntoParent(IBlockElement parent, List<IBlockElement> kids, ComputedStyle st)
     {
         if (kids.Count == 0 || IsFloat(kids[0]) || IsFloat(kids[^1])) return;
+        OwnMargins.Remember(parent);
+        foreach (var k in kids) OwnMargins.Remember(k);
         // a box that establishes a block formatting context keeps its children's margins (CSS 2.1 8.3.1)
         if (!_props.PdfHtml && (st.Get("position") is "absolute" or "fixed"
             || (st.Get("overflow") ?? "visible") is not "visible" || st.Display is "flow-root" or "inline-block")) return;

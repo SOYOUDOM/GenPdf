@@ -395,14 +395,15 @@ internal static partial class LayoutEngine
         var deco = new Deco { X = boxX, Width = boxW, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = bt, Bottom = bb, Left = bl, Right = br,
             Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
         var start = new LBlockStart { Deco = deco.IsEmpty ? null : deco, KeepTogether = c.Own(Property.KEEP_TOGETHER) is true,
-            Destination = c.Own(Property.DESTINATION) as string, X = boxX, Width = boxW, Placed = (c.El as Div)?.OnPlaced };
+            Destination = c.Own(Property.DESTINATION) as string, X = boxX, Width = boxW, Placed = (c.El as Div)?.OnPlaced,
+            MarginTop = OwnMargins.Of(c.El)?.top ?? mt, InsetTop = wt + pt, InsetBottom = pb + wb, MarginBottom = OwnMargins.Of(c.El)?.bottom ?? mb };
         var items = new List<LItem>();
         // negative margins (CSS) and paddings (pdfHTML accepts them) pull the following content up
         if (mt != 0) items.Add(LRow.Space(mt, true));
         items.Add(start);
         if (wt + pt != 0) items.Add(LRow.Space(wt + pt));
         items.AddRange(inner);
-        if (filler > 0) items.Add(LRow.Space(filler));
+        if (filler > 0) { var f = LRow.Space(filler); f.Fragmentable = true; items.Add(f); }
         if (wb + pb != 0) items.Add(LRow.Space(wb + pb));
         items.Add(new LBlockEnd { Start = start });
         if (mb != 0) items.Add(LRow.Space(mb, true));
@@ -690,6 +691,8 @@ internal static partial class LayoutEngine
     {
         public readonly List<Atom> Atoms = new();
         public float Width, Ascent, Descent, Height, Baseline;
+        /// <summary>Height that must fit on the page (pdfHTML: the text without the leading below; else the height).</summary>
+        public float FitHeight;
         public bool HardBreak, IsLast;
         public float Indent;
         /// <summary>Floats: offset of the line from the left of the paragraph, its width (null = full) and the space above it.</summary>
@@ -838,6 +841,8 @@ internal static partial class LayoutEngine
 
         void Finish(bool hard)
         {
+            // pdfHTML keeps a space before a forced break (<br>): it counts when the line is centred or right-aligned
+            if (!(hard && leading.PdfHtml))
             while (line.Atoms.Count > 0 && line.Atoms[^1].Space) { line.Width -= line.Atoms[^1].Width; line.Atoms.RemoveAt(line.Atoms.Count - 1); }
             line.HardBreak = hard;
             Metrics(line);
@@ -915,7 +920,8 @@ internal static partial class LayoutEngine
                 // ascent A and descent D inside and the half-leading above them floored to whole px; line-height: normal
                 // is A + D + line gap of each font used on the line (fallback fonts included), else only the box's
                 // primary font counts. The line box spans the highest and the lowest of these boxes.
-                float up = 0, down = 0;
+                float up = 0, down = 0, contentA = 0, contentD = 0;
+                bool content = false, boxes = false;
                 void Add(float u, float d) { up = Math.Max(up, u); down = Math.Max(down, d); }
                 void AddFont(PdfFont f, float size, float rise, Leading? own = null)
                 {
@@ -930,6 +936,7 @@ internal static partial class LayoutEngine
                         float half = (flh - fa - fd) / 2;
                         // text rise (sup, sub) moves the glyphs but not the line box (LineHeightHelper ignores it)
                         Add(fa + half, fd + half);
+                        if (content) { contentA = Math.Max(contentA, fa); contentD = Math.Max(contentD, fd); }
                         return;
                     }
                     float A = RoundPx(a * size), D = RoundPx(d * size);
@@ -939,11 +946,13 @@ internal static partial class LayoutEngine
                     Add(above + rise, lh - above - rise);
                 }
                 if (defaultRun != null && !defaultRun.IsBox) AddFont(defaultRun.Font, defaultRun.Size, 0);
+                content = true;
                 float xMid = defaultRun != null && !defaultRun.IsBox ? defaultRun.Font.GetXHeightRatio() * defaultRun.Size / 2 : 0;
                 foreach (var r in used)
                 {
                     if (r.IsBox)
                     {
+                        boxes = true;
                         float ih = r.Ascent;
                         if (r.ImgVAlign == VerticalAlignment.MIDDLE) Add(ih / 2 + xMid, ih / 2 - xMid);
                         else if (r.ImgVAlign == null) Add(ih + r.Rise, -r.Rise);
@@ -970,6 +979,9 @@ internal static partial class LayoutEngine
                             _ => a.R.Rise
                         };
                 l.Ascent = asc; l.Descent = desc; l.Height = up + down; l.Baseline = up;
+                // pdfHTML: a line fits on the page when its text (ascent + descent of its fonts) fits below the line's top;
+                // the leading below it may run past the page area (iText lays a line out before applying line-height)
+                l.FitHeight = leading.PdfHtml && !boxes && contentA + contentD > 0 ? Math.Min(l.Height, contentA + contentD) : l.Height;
                 return;
             }
             bool hasImage = l.Atoms.Any(x => x.R.IsBox);
@@ -1012,7 +1024,7 @@ internal static partial class LayoutEngine
             foreach (var line in lines)
             {
                 var l = line;
-                var row = new LRow { Height = l.Gap + l.Height, Baseline = l.Gap + l.Baseline,
+                var row = new LRow { Height = l.Gap + l.Height, Baseline = l.Gap + l.Baseline, FitHeight = l.FitHeight > 0 ? l.Gap + l.FitHeight : 0,
                     Draw = (ctx, top) => DrawLine(ctx, l, ix + l.X, l.W ?? iw, top - l.Gap - l.Baseline, align) };
                 if (group != null) { row.Group = group; row.LineIndex = group.Lines.Count; group.Lines.Add(row); }
                 rows.Add(row);
@@ -1231,7 +1243,7 @@ internal static partial class LayoutEngine
             if (img.AutoScaleW && !img.AutoScaleH) f = availW / w;
             w *= f; h *= f;
         }
-        else if (w > availW)
+        else if (w > availW && !img.NoShrink)
         {
             // AIAPdfEngine shrinks images that would overflow the available width.
             h *= availW / w; w = availW;
@@ -1529,7 +1541,7 @@ internal static partial class LayoutEngine
         float colsW = widths.Sum();
         // a browser never makes a table narrower than its min-content width: it overflows its container instead
         if (c.Probe != null && minSum > colsW + 0.01f) c.Probe.Record(x + ml + minSum + reserved + FrameExtra(c));
-        return Frame(c, x, width, (ix, iw) =>
+        var items = Frame(c, x, width, (ix, iw) =>
         {
             float scale = colsW > 0 ? Math.Max(0, iw - reserved) / colsW : 1;
             float[] colL = new float[n], colR = new float[n];
@@ -1543,6 +1555,8 @@ internal static partial class LayoutEngine
             var rows = new List<LItem>();
             if (outerT > 0) rows.Add(LRow.Space(outerT));
             if (!t.SkipFirstHeader) rows.AddRange(header);
+            if (t.KeepHeaderTogether && !t.SkipFirstHeader && header.Count > 0)
+                header[0].NeedSpace = header.Sum(r => r.Height) + (body.Count > 0 ? body[0].Height + footerH : footer.Sum(r => r.Height));
             foreach (var r in body)
             {
                 if (header.Count > 0) r.Header = header;
@@ -1553,6 +1567,10 @@ internal static partial class LayoutEngine
             if (vs + outerB > 0) rows.Add(LRow.Space(vs + outerB));
             return rows;
         }, forcedWidth: colsW + reserved + FrameExtra(c));
+        // the outer half borders (collapsed) / the spacing below the last row belong to the table box's edges: a page's
+        // part of a split table starts and ends with them too (pdfHTML, Paginator.CloneSplitBoxes)
+        if (items.OfType<LBlockStart>().FirstOrDefault() is { } box) { box.InsetTop += outerT; box.InsetBottom += vs + outerB; }
+        return items;
     }
 
     /// <summary>Horizontal border + padding of a block (added to a table's column sum).</summary>
@@ -1796,7 +1814,7 @@ internal static partial class LayoutEngine
             var rowBottom = new float[e0 - s0 + 1];
             float gh = 0;
             for (int r = s0; r <= e0; r++) { gh += vs; rowTop[r - s0] = gh; gh += heights[r]; rowBottom[r - s0] = gh; }
-            result.Add(new LRow
+            var group = new LRow
             {
                 Height = gh,
                 Draw = (ctx, top) =>
@@ -1810,19 +1828,103 @@ internal static partial class LayoutEngine
                         DrawCell(ctx, L, cx, cw, cTop, cBottom);
                     }
                 }
-            });
+            };
+            if (t.SplitRowspans && e0 > s0) group.Parts = RowParts(groupCells, s0, e0, heights, vs, colL, colR);
+            result.Add(group);
             gStart = gEnd + 1;
         }
         return result;
     }
 
+    /// <summary>A spanning cell drawn row by row (<see cref="RowParts"/>): its part on the current page.</summary>
+    private sealed class SpanPart
+    {
+        public AIAPdfEngine.Kernel.Pdf.PdfPage? Page;
+        public PdfCanvas? Canvas;
+        public float Top, Bottom;
+        /// <summary>The part holds the cell's content (the first part); it is placed when the part's height is known.</summary>
+        public bool Content;
+    }
+
+    /// <summary>
+    /// The rows of a row-span group as separate rows, used when the group does not fit on the page (pdfHTML: a table breaks
+    /// between any two rows; a cell spanning the break is drawn on both pages, each part with all its borders).
+    /// </summary>
+    private static List<LRow> RowParts(List<CellLayout> groupCells, int s0, int e0, float[] heights, float vs, float[] colL, float[] colR)
+    {
+        int n = colL.Length;
+        var parts = new List<LRow>();
+        var spans = groupCells.Where(L => Math.Min(e0, L.Row + L.RowSpan - 1) > L.Row).ToDictionary(L => L, _ => new SpanPart());
+        for (int r = s0; r <= e0; r++)
+        {
+            int row = r;
+            parts.Add(new LRow
+            {
+                Height = vs + heights[row],
+                Draw = (ctx, top) =>
+                {
+                    float rowTop = top - vs, rowBottom = rowTop - heights[row];
+                    foreach (var L in groupCells)
+                    {
+                        float cx = colL[L.Col], cw = colR[Math.Min(n - 1, L.Col + L.ColSpan - 1)] - cx;
+                        if (!spans.TryGetValue(L, out var sp))
+                        {
+                            if (L.Row == row) DrawCell(ctx, L, cx, cw, rowTop, rowBottom);
+                            continue;
+                        }
+                        int last = Math.Min(e0, L.Row + L.RowSpan - 1);
+                        if (row < L.Row || row > last) continue;
+                        var deco = CellDeco(L, cx, cw);
+                        if (sp.Page != null && !ReferenceEquals(sp.Page, ctx.Page)) { ClosePart(ctx, L, deco, sp); sp.Page = null; } // the part on the previous page
+                        bool first = sp.Page == null;
+                        if (first) { sp.Page = ctx.Page; sp.Canvas = ctx.Canvas; sp.Top = rowTop; sp.Content = row == L.Row; }
+                        float sliceTop = first ? rowTop : top;
+                        ctx.AddUnder(ctx.NextKey(), c => deco.DrawBackground(c, sliceTop, rowBottom));
+                        sp.Bottom = rowBottom;
+                        if (row == last) { ClosePart(ctx, L, deco, sp); sp.Page = null; }
+                    }
+                }
+            });
+        }
+        return parts;
+    }
+
+    /// <summary>Draws a spanning cell's part (its content when it is the first part, aligned in the part) and its borders.</summary>
+    private static void ClosePart(DrawContext ctx, CellLayout L, Deco deco, SpanPart sp)
+    {
+        if (sp.Content)
+        {
+            float innerH = sp.Top - sp.Bottom - L.PT - L.PB - L.BT - L.BB, offset = 0;
+            var va = L.Ctx.Own(Property.VERTICAL_ALIGNMENT) is VerticalAlignment v ? v : VerticalAlignment.TOP;
+            if (va == VerticalAlignment.MIDDLE) offset = (innerH - L.ContentHeight) / 2;
+            else if (va == VerticalAlignment.BOTTOM) offset = innerH - L.ContentHeight;
+            float shift = Math.Max(0, offset);
+            var canvas = ctx.Canvas;
+            ctx.Canvas = sp.Canvas!;
+            try { new Paginator(ctx, sp.Top - L.BT - L.PT - shift, -100000, null).Place(AnchorOutOfFlow(L.Content, L.PT + shift)); }
+            finally { ctx.Canvas = canvas; }
+        }
+        DrawCellBorders(sp.Canvas!, L, deco, sp.Top, sp.Bottom);
+    }
+
+    private static Deco CellDeco(CellLayout L, float x, float w)
+    {
+        var c = L.Ctx;
+        return new Deco { X = x, Width = w, Bg = c.Own(Property.BACKGROUND) as Background, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = c.Own(Property.BORDER_TOP) as Border, Bottom = c.Own(Property.BORDER_BOTTOM) as Border,
+            Left = c.Own(Property.BORDER_LEFT) as Border, Right = c.Own(Property.BORDER_RIGHT) as Border,
+            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
+    }
+
+    private static void DrawCellBorders(PdfCanvas canvas, CellLayout L, Deco deco, float top, float bottom)
+    {
+        if (L.Separate) deco.DrawBorders(canvas, top, bottom, true, true);
+        else deco.DrawCollapsedBorders(canvas, top, bottom);
+    }
+
     private static void DrawCell(DrawContext ctx, CellLayout L, float x, float w, float top, float bottom)
     {
         var c = L.Ctx;
-        var bg = c.Own(Property.BACKGROUND) as Background;
-        var deco = new Deco { X = x, Width = w, Bg = bg, BgImage = c.Own(Property.BACKGROUND_IMAGE) as BackgroundImage, Top = c.Own(Property.BORDER_TOP) as Border, Bottom = c.Own(Property.BORDER_BOTTOM) as Border,
-            Left = c.Own(Property.BORDER_LEFT) as Border, Right = c.Own(Property.BORDER_RIGHT) as Border,
-            Radius = (c.Own(Property.BORDER_RADIUS) as BorderRadius)?.Radius ?? 0, Shadows = c.Own(Property.BOX_SHADOW) as BoxShadow[] };
+        var deco = CellDeco(L, x, w);
         deco.DrawBackground(ctx.Canvas, top, bottom);
         float innerH = top - bottom - L.PT - L.PB - L.BT - L.BB;
         float offset = 0;
@@ -1833,7 +1935,6 @@ internal static partial class LayoutEngine
         var pg = new Paginator(ctx, top - L.BT - L.PT - shift, bottom, null);
         // iText aligns only the cell's in-flow children: an absolutely positioned child stays at the top of the cell
         pg.Place(AnchorOutOfFlow(L.Content, L.PT + shift));
-        if (L.Separate) deco.DrawBorders(ctx.Canvas, top, bottom, true, true);
-        else deco.DrawCollapsedBorders(ctx.Canvas, top, bottom);
+        DrawCellBorders(ctx.Canvas, L, deco, top, bottom);
     }
 }
