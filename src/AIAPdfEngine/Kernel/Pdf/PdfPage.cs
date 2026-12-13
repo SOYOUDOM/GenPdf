@@ -120,6 +120,25 @@ public class PdfPage
     /// <summary>Copies this page into another document and appends it there.</summary>
     public PdfPage CopyTo(PdfDocument target) => target.AddPageDictionary(new ObjectCopier().CopyPage(Dictionary));
 
+    /// <summary>
+    /// Copies the page's content and resources into a form XObject that can be drawn on a page of another (or the same)
+    /// document, like iText's <c>CopyAsFormXObject</c>. The form's bounding box is the page's crop box; annotations are
+    /// not copied.
+    /// </summary>
+    public Canvas.PdfFormXObject CopyAsFormXObject(PdfDocument toDocument)
+    {
+        var copier = new ObjectCopier();
+        var form = new PdfStream(GetContentBytes());
+        form.Put(PdfName.Type, PdfName.XObject);
+        form.Put(PdfName.Subtype, PdfName.Form);
+        form.Put(PdfName.BBox, new PdfArray(GetCropBox()));
+        // resources may be inherited from the page tree
+        PdfDictionary? res = null;
+        for (var d = Dictionary; d != null && res == null; d = d.GetAsDictionary(PdfName.Parent)) res = d.GetAsDictionary(PdfName.Resources);
+        form.Put(PdfName.Resources, res == null ? new PdfDictionary() : copier.Copy(res));
+        return new Canvas.PdfFormXObject(form);
+    }
+
     internal void FinishForWrite()
     {
         bool compress = _doc.GetWriter()?.CompressContent ?? true;

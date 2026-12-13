@@ -954,6 +954,48 @@ Test("HTML pdfHTML: images keep their CSS size and overflow, header rows stay wi
     On(c, "Xray", 1, 168.49f, 776.14f);
 });
 
+Test("Parser: IGraphicsListener reports painted paths and images; PdfPage.CopyAsFormXObject places a page on another", () =>
+{
+    // source: a stroked line, a filled rectangle and an image
+    var ms = new MemoryStream();
+    using (var pdf = new PdfDocument(new PdfWriter(ms)))
+    {
+        var page = pdf.AddNewPage(PageSize.A4);
+        var pc = new PdfCanvas(page);
+        pc.SetLineWidth(2).MoveTo(100, 700).LineTo(300, 700).Stroke();
+        pc.Rectangle(50, 500, 120, 1).Fill();
+        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGO4LOgKRwzIHAB9MglJddVWngAAAABJRU5ErkJggg==";
+        pc.AddImageWithTransformationMatrix(AIAPdfEngine.IO.Image.ImageDataFactory.Create(Convert.FromBase64String(png)), 80, 0, 0, 40, 200, 300);
+        new PdfCanvas(page).BeginText().SetFontAndSize(PdfFontFactory.CreateFont(StandardFonts.HELVETICA), 12).MoveText(72, 760).ShowText("SOURCE").EndText();
+    }
+    var src = ms.ToArray();
+    using (var d = new PdfDocument(new PdfReader(src)))
+    {
+        var g = new GraphicsCollector();
+        new PdfCanvasProcessor(g).ProcessPageContent(d.GetPage(1));
+        Assert(g.Paths.Any(p => p.Stroke && Math.Abs(p.Bounds.GetY() - 700) < 0.01 && Math.Abs(p.Bounds.GetWidth() - 200) < 0.01 && Math.Abs(p.LineWidth - 2) < 0.01), "stroked line");
+        Assert(g.Paths.Any(p => p.Fill && Math.Abs(p.Bounds.GetX() - 50) < 0.01 && Math.Abs(p.Bounds.GetWidth() - 120) < 0.01), "filled rectangle");
+        Assert(g.Images.Count == 1 && Math.Abs(g.Images[0].Bounds.GetX() - 200) < 0.01 && Math.Abs(g.Images[0].Bounds.GetHeight() - 40) < 0.01 && g.Images[0].PixelWidth == 4, "image");
+    }
+    // copy the page as a form XObject, scaled by 1/2 at (10, 20): text and graphics move with it
+    var outMs = new MemoryStream();
+    using (var srcDoc = new PdfDocument(new PdfReader(src)))
+    using (var dst = new PdfDocument(new PdfWriter(outMs)))
+    {
+        var form = srcDoc.GetPage(1).CopyAsFormXObject(dst);
+        new PdfCanvas(dst.AddNewPage(PageSize.A4)).AddXObjectWithTransformationMatrix(form, 0.5f, 0, 0, 0.5f, 10, 20);
+    }
+    using (var d = new PdfDocument(new PdfReader(outMs.ToArray())))
+    {
+        var at = TextAt(outMs.ToArray(), "SOURCE");
+        Near(at, 10 + 72 * 0.5f, 20 + 760 * 0.5f, "copied page text");
+        var g = new GraphicsCollector();
+        new PdfCanvasProcessor(g).ProcessPageContent(d.GetPage(1));
+        Assert(g.Paths.Any(p => p.Stroke && Math.Abs(p.Bounds.GetY() - (20 + 350)) < 0.01 && Math.Abs(p.LineWidth - 1) < 0.01), "copied line scaled");
+        Assert(g.Images.Count == 1 && Math.Abs(g.Images[0].Bounds.GetX() - 110) < 0.01, "copied image");
+    }
+});
+
 Test("HTML pdfHTML: underline / line-through / overline at -1/10, +1/4, +9/10 of the font size, 0.75pt (pdfHTML 5.0.2 output)", () =>
 {
     var b = Html("<html><body style='margin:0'><p style='font:10px Helvetica;text-decoration:underline'>Aunder10</p><p style='font:20px Helvetica;text-decoration:underline'>U</p>" +
@@ -1697,4 +1739,14 @@ sealed class RecordingRetriever : AIAPdfEngine.Html.IResourceRetriever
     private readonly List<Uri> _seen;
     public RecordingRetriever(List<Uri> seen) => _seen = seen;
     public byte[]? GetByteArrayByUrl(Uri url) { _seen.Add(url); return null; }
+}
+
+sealed class GraphicsCollector : ITextExtractionStrategy, IGraphicsListener
+{
+    public readonly List<PathRenderInfo> Paths = new();
+    public readonly List<ImageRenderInfo> Images = new();
+    public void EventOccurred(TextChunk chunk) { }
+    public string GetResultantText() => "";
+    public void PathPainted(PathRenderInfo info) => Paths.Add(info);
+    public void ImageRendered(ImageRenderInfo info) => Images.Add(info);
 }

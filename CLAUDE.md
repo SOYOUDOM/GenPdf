@@ -40,6 +40,7 @@ dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink]
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/template-check/check.sh templatesDir fontsDir   # every template: pdfHTML | Chrome mode | Chrome, page counts + word-position score (see its README)
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
+dotnet run --project tools/PdfCompare -- new.pdf|dir ref.pdf|dir report.pdf|dir [--khmer-font f.ttf]   # page-by-page report vs iText7 (pure C#, see its README)
 ```
 Tests are a plain console app (`tests/AIAPdfEngine.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
 no test framework package. Add new tests there.
@@ -52,7 +53,7 @@ no test framework package. Add new tests there.
 | `Kernel/Font` | Standard-14 metrics, `PdfType1Font`, `PdfType0Font` (Identity-H, subsetting, ToUnicode, shaped output), `TrueTypeFont` (sfnt parser + glyf subsetter), `PdfFontFactory` |
 | `Kernel/Font/Shaping` | OpenType engine: `OpenTypeTables.cs` (GSUB/GPOS/GDEF parse), `LayoutEngine.cs` (`LookupApplier`: HarfBuzz-compatible lookup application), `KhmerShaper.cs` (+ `TextShaper` entry point) |
 | `Kernel/Crypto` | Standard security handler: AES-256 (R6); RC4-128 / AES-128 (R2–R4) only with the LegacyEncryption add-on |
-| `Kernel/Parser` | Text extraction (`PdfCanvasProcessor`, Location/Simple strategies, ToUnicode, Type3, `/ActualText`) |
+| `Kernel/Parser` | Text extraction (`PdfCanvasProcessor`, Location/Simple strategies, ToUnicode, Type3, `/ActualText`); a strategy that also implements `IGraphicsListener` gets painted paths and images |
 | `Kernel/Utils` | `PdfMerger`, `PdfSecurityScanner.FindDangerousFeatures` (catalog /OpenAction JavaScript/Launch, unreadable files; user-password files pass) |
 | `Kernel/Exceptions` | `PdfException`, `BadPasswordException` (iText namespace) |
 | `IO/Image` | JPEG (passthrough), PNG (all types, alpha → SMask, interlace), BMP |

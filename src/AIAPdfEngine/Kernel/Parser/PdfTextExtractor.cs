@@ -22,6 +22,35 @@ public interface ITextExtractionStrategy
     string GetResultantText();
 }
 
+/// <summary>A painted path (one subpath): its bounds on the page and how it was painted.</summary>
+public sealed class PathRenderInfo
+{
+    /// <summary>Bounds of the subpath's points in page space (without the line width).</summary>
+    public Rectangle Bounds { get; init; } = new(0, 0, 0, 0);
+    public bool Stroke { get; init; }
+    public bool Fill { get; init; }
+    /// <summary>Stroke width in page space.</summary>
+    public float LineWidth { get; init; }
+}
+
+/// <summary>A drawn image: its bounds on the page and its size in pixels.</summary>
+public sealed class ImageRenderInfo
+{
+    public Rectangle Bounds { get; init; } = new(0, 0, 0, 0);
+    public int PixelWidth { get; init; }
+    public int PixelHeight { get; init; }
+}
+
+/// <summary>
+/// Optional interface for an extraction strategy that also wants the page's graphics: every painted subpath
+/// (lines, rectangles, shapes) and every image, with their positions on the page.
+/// </summary>
+public interface IGraphicsListener
+{
+    void PathPainted(PathRenderInfo info);
+    void ImageRendered(ImageRenderInfo info);
+}
+
 /// <summary>Returns text in content-stream order, adding line breaks when the baseline changes.</summary>
 public class SimpleTextExtractionStrategy : ITextExtractionStrategy
 {
@@ -107,7 +136,7 @@ public class PdfCanvasProcessor
     {
         public AffineTransform Ctm = AffineTransform.Identity;
         public FontDecoder? Font;
-        public float FontSize = 12, Tc, Tw, Tz = 100, TL, Rise;
+        public float FontSize = 12, Tc, Tw, Tz = 100, TL, Rise, LineWidth = 1;
         public GState Clone() => (GState)MemberwiseClone();
     }
 
@@ -123,6 +152,28 @@ public class PdfCanvasProcessor
         var tlm = AffineTransform.Identity;
         var ops = new List<PdfObject>();
         var t = new PdfTokenizer(content);
+        var graphics = _strategy as IGraphicsListener;
+        var subpaths = new List<List<(double x, double y)>>();
+        List<(double x, double y)>? cur = null;
+        (double x, double y) P(float x, float y) => gs.Ctm.Transform(x, y);
+        void Paint(bool stroke, bool fill)
+        {
+            if (graphics != null)
+            {
+                double sc = Math.Sqrt(Math.Abs(gs.Ctm.A * gs.Ctm.D - gs.Ctm.B * gs.Ctm.C));
+                foreach (var sp in subpaths)
+                {
+                    if (sp.Count == 0) continue;
+                    double x0 = sp.Min(q => q.x), x1 = sp.Max(q => q.x), y0 = sp.Min(q => q.y), y1 = sp.Max(q => q.y);
+                    graphics.PathPainted(new PathRenderInfo
+                    {
+                        Bounds = new Rectangle((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0)),
+                        Stroke = stroke, Fill = fill, LineWidth = (float)(gs.LineWidth * sc)
+                    });
+                }
+            }
+            subpaths.Clear(); cur = null;
+        }
         while (true)
         {
             var o = t.ReadObject(allowRefs: false);
@@ -132,6 +183,19 @@ public class PdfCanvasProcessor
             float F(int i) => i < ops.Count && ops[i] is PdfNumber n ? n.FloatValue() : 0;
             switch (op)
             {
+                case "w": gs.LineWidth = F(0); break;
+                case "m": cur = new List<(double, double)> { P(F(0), F(1)) }; subpaths.Add(cur); break;
+                case "l": if (cur != null) cur.Add(P(F(0), F(1))); break;
+                case "c": if (cur != null) { cur.Add(P(F(0), F(1))); cur.Add(P(F(2), F(3))); cur.Add(P(F(4), F(5))); } break;
+                case "v": case "y": if (cur != null) { cur.Add(P(F(0), F(1))); cur.Add(P(F(2), F(3))); } break;
+                case "re":
+                    subpaths.Add(new List<(double, double)> { P(F(0), F(1)), P(F(0) + F(2), F(1)), P(F(0), F(1) + F(3)), P(F(0) + F(2), F(1) + F(3)) });
+                    cur = null;
+                    break;
+                case "S": case "s": Paint(true, false); break;
+                case "f": case "F": case "f*": Paint(false, true); break;
+                case "B": case "B*": case "b": case "b*": Paint(true, true); break;
+                case "n": Paint(false, false); break;
                 case "q": stack.Push(gs.Clone()); break;
                 case "Q": if (stack.Count > 0) gs = stack.Pop(); break;
                 case "cm": gs.Ctm = new AffineTransform(F(0), F(1), F(2), F(3), F(4), F(5)).Multiply(gs.Ctm); break;
@@ -176,6 +240,13 @@ public class PdfCanvasProcessor
                         }
                     break;
                 case "Do":
+                    if (graphics != null && ops.Count > 0 && ops[0] is PdfName imn && resources.GetAsDictionary(PdfName.XObject)?.GetAsStream(imn) is { } ims
+                        && ims.GetAsName(PdfName.Subtype)?.Value == "Image")
+                        graphics.ImageRendered(new ImageRenderInfo
+                        {
+                            Bounds = UnitSquare(gs.Ctm), PixelWidth = ims.GetAsNumber(PdfName.Width)?.IntValue() ?? 0,
+                            PixelHeight = ims.GetAsNumber(PdfName.Height)?.IntValue() ?? 0
+                        });
                     if (ops.Count > 0 && ops[0] is PdfName xn && resources.GetAsDictionary(PdfName.XObject)?.GetAsStream(xn) is { } xs
                         && xs.GetAsName(PdfName.Subtype)?.Value == "Form")
                     {
@@ -194,6 +265,7 @@ public class PdfCanvasProcessor
                 }
                 case "EMC": EndMarked(); break;
                 case "BI":
+                    graphics?.ImageRendered(new ImageRenderInfo { Bounds = UnitSquare(gs.Ctm) });
                     // skip inline image data
                     int id = t.IndexOf("ID", t.Pos);
                     int ei = id < 0 ? -1 : FindEI(content, id + 3);
@@ -203,6 +275,13 @@ public class PdfCanvasProcessor
             ops.Clear();
         }
         _depth--;
+    }
+
+    private static Rectangle UnitSquare(AffineTransform m)
+    {
+        var pts = new[] { m.Transform(0, 0), m.Transform(1, 0), m.Transform(0, 1), m.Transform(1, 1) };
+        double x0 = pts.Min(p => p.x), x1 = pts.Max(p => p.x), y0 = pts.Min(p => p.y), y1 = pts.Max(p => p.y);
+        return new Rectangle((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0));
     }
 
     private static int FindEI(byte[] d, int from)
