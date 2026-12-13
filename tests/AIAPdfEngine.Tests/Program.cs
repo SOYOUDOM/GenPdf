@@ -954,6 +954,21 @@ Test("HTML pdfHTML: images keep their CSS size and overflow, header rows stay wi
     On(c, "Xray", 1, 168.49f, 776.14f);
 });
 
+Test("HTML pdfHTML: underline / line-through / overline at -1/10, +1/4, +9/10 of the font size, 0.75pt (pdfHTML 5.0.2 output)", () =>
+{
+    var b = Html("<html><body style='margin:0'><p style='font:10px Helvetica;text-decoration:underline'>Aunder10</p><p style='font:20px Helvetica;text-decoration:underline'>U</p>" +
+                 "<p style='font:40px Helvetica;text-decoration:underline'>U</p>" +
+                 "<p style='font:40px Helvetica;text-decoration:line-through'>T</p><p style='font:40px Helvetica;text-decoration:overline'>O</p></body></html>", PdfHtmlProps());
+    using var d = new PdfDocument(new PdfReader(b));
+    var content = System.Text.Encoding.ASCII.GetString(d.GetPage(1).GetContentBytes());
+    float h = d.GetPage(1).GetPageSize().GetHeight();
+    // baselines 50.11 / 80.35 / 140.82 / 205.32 / 269.82 from the top; lines (pdfHTML 5.0.2):
+    var ys = System.Text.RegularExpressions.Regex.Matches(content, @"[\d.]+ ([\d.]+) m\b").Cast<System.Text.RegularExpressions.Match>()
+        .Select(m => float.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+    foreach (var y in new[] { 50.86f, 81.85f, 143.82f, 197.82f, 242.82f })
+        Assert(ys.Any(v => Math.Abs(h - v - y) < 0.02f), $"decoration line at {y} missing: " + string.Join(",", ys));
+});
+
 Test("HTML pdfHTML: fonts – unknown family uses the registered fonts (FontSelector), weight picks the face, italic = style bits", () =>
 {
     var dir = FindUpDir(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts"));
@@ -1240,12 +1255,12 @@ Test("HTML pdfHTML mode: heights (cell content-box, tr ignored, div border-box =
     Near(TextAt(b, "I"), 36, 522.67f, "after the top-aligned 60px cell");
 });
 
-Test("HTML pdfHTML mode: colspan '2 ' is invalid (1), &nbsp; cells, empty padded p, text-align end, bolder", () =>
+Test("HTML pdfHTML mode: colspan '2 ' = 2 (iText .NET Convert.ToInt32), &nbsp; cells, empty padded p, text-align end, bolder", () =>
 {
     var b = Html("<body style='font:12px Helvetica'><table style='width:400px'><tr><td colspan='2 '>A</td><td>B</td></tr><tr><td>C</td><td>D</td><td>E</td></tr></table>" +
                  "<p style='padding:10px 0'></p><p>after</p><table><tr><td>&nbsp;</td><td>F</td></tr></table>" +
                  "<p style='text-align:end'>G</p><p style='font-weight:bolder'>H</p></body>", PdfHtmlProps());
-    Near(TextAt(b, "B"), 139.81f, 795.82f, "B in column 2");
+    Near(TextAt(b, "B"), 241.37f, 795.82f, "B in column 3 ('2 ' spans two columns)");
     Near(TextAt(b, "E"), 241.37f, 782.47f, "E in column 3");
     Near(TextAt(b, "after"), 36, 736.87f, "after the empty padded paragraph");
     Near(TextAt(b, "F"), 43.8f, 715.27f, "F after a non-breaking space cell");

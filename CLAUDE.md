@@ -163,8 +163,7 @@ no test framework package. Add new tests there.
   `position:absolute` without offsets = out of flow at the parent's padding-box top (`Div.OutOfFlow`, no width
   contribution, not moved by cell vertical-align); a cell's own width is ignored for its min/max (CellRenderer), missing
   cells take no width (`Cell.Filler`); cell `height` is content-box (`Cell.ContentMinHeight`), `tr` height is ignored;
-  cell vertical-align: only middle/bottom apply, anything else (also the invalid "center") = top; colspan/rowspan parse
-  like Java `Integer.valueOf` ("2 " = 1); `text-align` only left/right/center/justify; `bolder/lighter` = normal face;
+  cell vertical-align: only middle/bottom apply, anything else (also the invalid "center") = top; colspan/rowspan parse like iText **.NET** `Convert.ToInt32` ("2 " = 2, "2px" = 1 – the user's production is iText .NET; Java pdfHTML would give 1); `text-align` only left/right/center/justify; `bolder/lighter` = normal face;
   font-family lists like `FontFamilySplitterUtil` (unquoted names with spaces are dropped → default Times); glyph
   fallback order like `FontSelector` (weight ±1, bold ±5/−3, italic, ties in registration order = file name order of
   `AddDirectory`); line-height applies per inline text chunk; `&nbsp;` is content; whitespace collapses across inline
@@ -181,7 +180,8 @@ no test framework package. Add new tests there.
   families nor of "times" → best-ranked registered face (FontSelector score); standard fonts only for an empty provider;
   italic = OS/2/head style bits (not post italicAngle); numeric weights pick faces (800 ExtraBold, 900 Black; Chrome mode
   = CSS Fonts 4 weight matching); the legacy family name (ID 1, "Arial Black") matches too; an @font-face family hides
-  provider fonts of that name, and @font-face fonts live in a per-conversion copy of the provider (`ForDocument`).
+  provider fonts of that name, and @font-face fonts live in a per-conversion copy of the provider (`ForDocument`);
+  text-decoration lines are 0.75pt at −1/10 (underline), +1/4 (line-through), +9/10 (overline) of the font size.
   Production iText registers only its font folder (`new FontProvider()` + `AddDirectory`) – configure ours the same way.
   **Checking against real pdfHTML**: render the same HTML with iText html2pdf 5.0.2 (Java, Maven: html2pdf 5.0.2 +
   bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per

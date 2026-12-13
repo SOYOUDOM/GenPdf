@@ -1394,9 +1394,19 @@ internal sealed partial class HtmlBuilder
         var deco = st.Get("text-decoration") ?? "";
         // text-decoration is not inherited in CSS but propagates to descendants; walk the ancestors
         for (var a = st; a != null && deco.Length == 0; a = a.Parent) deco = a.Specified.TryGetValue("text-decoration", out var dv) ? dv : "";
-        if (deco.Contains("underline")) run.SetUnderline();
-        if (deco.Contains("line-through")) run.SetLineThrough();
-        if (deco.Contains("overline")) run.SetUnderline(null, 0.75f, 0, 0, 0.8f);
+        if (_props.PdfHtml)
+        {
+            // pdfHTML 5: 0.75pt lines at -1/10 (underline), +1/4 (line-through) and +9/10 (overline) of the font size
+            if (deco.Contains("underline")) run.SetUnderline(null, 0.75f, 0, 0, -0.1f);
+            if (deco.Contains("line-through")) run.SetUnderline(null, 0.75f, 0, 0, 0.25f);
+            if (deco.Contains("overline")) run.SetUnderline(null, 0.75f, 0, 0, 0.9f);
+        }
+        else
+        {
+            if (deco.Contains("underline")) run.SetUnderline();
+            if (deco.Contains("line-through")) run.SetLineThrough();
+            if (deco.Contains("overline")) run.SetUnderline(null, 0.75f, 0, 0, 0.8f);
+        }
         var va = st.Get("vertical-align");
         float parentSize = st.Parent?.FontSize ?? st.FontSize;
         // pdfHTML (VerticalAlignmentApplierUtil): super +33% / sub -20% of the parent's font size, middle = x-height/2 - 0.3 em
@@ -1552,14 +1562,16 @@ internal sealed partial class HtmlBuilder
     /// </summary>
     /// <summary>
     /// colspan / rowspan / span. Browsers use the HTML rules for non-negative integers (leading white space skipped,
-    /// digits up to the first other character: "2 " = 2); pdfHTML parses with Java's Integer.valueOf, which accepts
-    /// only an optionally signed number ("2 " is invalid, so the default 1 applies).
+    /// digits up to the first other character: "2 " = 2). pdfHTML for .NET (iText 7/8 .NET, what apps migrating to this
+    /// library ran) parses with Convert.ToInt32: an optionally signed number with optional white space around it
+    /// ("2 " = 2, "2px" invalid so the default 1 applies). Verified: the same HTML with "2 " gives the .NET production
+    /// output only when read as 2 (Java pdfHTML's Integer.valueOf would reject it).
     /// </summary>
     private int? SpanAttr(string? value)
     {
         if (value == null) return null;
         if (_props.PdfHtml)
-            return System.Text.RegularExpressions.Regex.IsMatch(value, @"^[+-]?[0-9]+$") && int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var j) ? j : null;
+            return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var j) ? j : null;
         int i = 0;
         while (i < value.Length && value[i] is ' ' or '\t' or '\n' or '\r' or '\f') i++;
         int start = i;
