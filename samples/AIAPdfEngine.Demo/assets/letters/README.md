@@ -15,10 +15,13 @@ The `password.txt` files of the `COIPWD` PDFs are **not** in the repository (it 
 ## Generate the comparison reports
 
 ```bash
-dotnet run --project tools/PdfCompare -- --letters samples/AIAPdfEngine.Demo/assets/letters path/to/fonts samples/AIAPdfEngine.Demo/assets/letters-comparison --khmer-font samples/AIAPdfEngine.Demo/assets/fonts/Hanuman.ttf
+dotnet run --project tools/PdfCompare                                 # all letters
+dotnet run --project tools/PdfCompare -- M009858A10                   # one letter
+dotnet run --project tools/PdfCompare -- M009858A10/COI_KH_Schedule   # one template
 ```
 
-`path/to/fonts` = the production font folder (AIA Everest, Khmer MEF1/MEF2, Arial, ...). Fonts are not in the repository.
+Put the production fonts (AIA Everest, Khmer MEF1/MEF2, Arial, ...) into `letters/fonts/` once (git-ignored, never committed)
+or pass `--fonts dir`; without them the demo fonts are used and Khmer pages differ.
 For every template the tool writes, into `letters-comparison/<Letter>/`:
 
 - `<Letter>_<Template>_AIAPdfEngine.pdf` – the template converted now (pdfHTML default mode, `new FontProvider()` + `AddDirectory(fonts)` like production),

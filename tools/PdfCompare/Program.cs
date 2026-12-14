@@ -1,61 +1,66 @@
-// PdfCompare: compares two PDFs page by page (text positions, table rules, images) and writes an A3 report with both
-// pages side by side and the measured differences. Uses only AIAPdfEngine – no browser, no other tools.
+// PdfCompare: converts our letter templates (samples/AIAPdfEngine.Demo/assets/letters/<Letter>/Html/*.html) with
+// AIAPdfEngine and compares each one page by page with its iText7 production pages (listed in <Letter>/compare.txt).
+// Writes an A3 report per template with both pages side by side and the measured differences.
+// Uses only AIAPdfEngine – no browser, no other tools.
 //
-//   dotnet run --project tools/PdfCompare -- new.pdf reference.pdf report.pdf [options]
-//   dotnet run --project tools/PdfCompare -- newFolder referenceFolder reportFolder [options]   (files paired by name)
-//   dotnet run --project tools/PdfCompare -- --letters lettersFolder fontsFolder outFolder [options]
-//        (converts every letter's Html/*.html and compares it with the iText7 pages listed in its compare.txt)
+//   dotnet run --project tools/PdfCompare                                  all letters
+//   dotnet run --project tools/PdfCompare -- M009858A10 E017471A09         only these letters
+//   dotnet run --project tools/PdfCompare -- M009858A10/COI_KH             only one template of a letter
 //
-// Options: --title "COI_EN | Policy X"   --new-label "AIAPdfEngine new"   --ref-label "iText7 reference"
-//          --khmer-font Hanuman.ttf   (panel text keeps Khmer; otherwise Khmer is shown as [Khmer])
-//          --note "text shown under the assessment of pages that contain Khmer"
-using AIAPdfEngine.Kernel.Pdf;
+// Options: --fonts dir   production fonts (default: letters/fonts if it exists, else the demo fonts)
+//          --out dir     report folder (default: samples/AIAPdfEngine.Demo/assets/letters-comparison)
+//          --khmer-font f.ttf   font for Khmer text in the findings panel (default: demo Hanuman.ttf)
 using PdfCompare;
 
-var pos = new List<string>();
+var filters = new List<string>();
 var opt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 for (int i = 0; i < args.Length; i++)
 {
-    if (args[i] == "--letters") opt["letters"] = "1";
-    else if (args[i].StartsWith("--") && i + 1 < args.Length) opt[args[i].Substring(2)] = args[++i];
-    else pos.Add(args[i]);
+    if (args[i] == "-h" || args[i] == "--help") return Usage();
+    if (args[i].StartsWith("--"))
+    {
+        if (i + 1 >= args.Length) return Usage();
+        opt[args[i].Substring(2)] = args[++i];
+    }
+    else filters.Add(args[i]);
 }
-var style = new ReportStyle
+
+var assets = FindAssets();
+if (assets == null)
 {
-    NewLabel = opt.GetValueOrDefault("new-label", "AIAPdfEngine new"),
-    RefLabel = opt.GetValueOrDefault("ref-label", "iText7 reference"),
-    KhmerFont = opt.GetValueOrDefault("khmer-font"),
-    KhmerNote = opt.GetValueOrDefault("note", "")
-};
+    Console.Error.WriteLine("Cannot find samples/AIAPdfEngine.Demo/assets/letters – run from inside the GenPdf repository.");
+    return 2;
+}
+var letters = Path.Combine(assets, "letters");
+var fonts = opt.GetValueOrDefault("fonts")
+            ?? (Directory.Exists(Path.Combine(letters, "fonts")) ? Path.Combine(letters, "fonts") : Path.Combine(assets, "fonts"));
+var outDir = opt.GetValueOrDefault("out") ?? Path.Combine(assets, "letters-comparison");
+var khmer = opt.GetValueOrDefault("khmer-font") ?? Path.Combine(assets, "fonts", "Hanuman.ttf");
+if (!Directory.Exists(fonts)) { Console.Error.WriteLine($"Fonts folder not found: {fonts}"); return 2; }
+if (!opt.ContainsKey("fonts") && !fonts.StartsWith(letters))
+    Console.WriteLine($"Note: using the demo fonts ({fonts}). Put the production fonts (AIA Everest, Khmer MEF1/MEF2, Arial…) " +
+                      $"in {Path.Combine(letters, "fonts")} or pass --fonts <dir> for a real comparison.");
+
+var style = new ReportStyle { KhmerFont = File.Exists(khmer) ? khmer : null };
 Compare.PanelHasKhmer = style.KhmerFont != null;
-if (opt.ContainsKey("letters") && pos.Count == 3) return Letters.Run(pos[0], pos[1], pos[2], style);
-if (pos.Count != 3)
+Console.WriteLine($"Letters: {letters}\nFonts:   {fonts}\nReports: {outDir}\n");
+return Letters.Run(letters, fonts, outDir, style, filters);
+
+static int Usage()
 {
-    Console.Error.WriteLine("usage: PdfCompare <new.pdf|folder> <reference.pdf|folder> <report.pdf|folder> [--title t] [--new-label l] [--ref-label l] [--khmer-font f.ttf] [--note text]");
-    Console.Error.WriteLine("       PdfCompare --letters <lettersFolder> <fontsFolder> <outFolder> [--khmer-font f.ttf]");
+    Console.Error.WriteLine("usage: PdfCompare [Letter | Letter/Template ...] [--fonts dir] [--out dir] [--khmer-font f.ttf]");
+    Console.Error.WriteLine("       no letter given = all letters in samples/AIAPdfEngine.Demo/assets/letters");
     return 2;
 }
 
-var jobs = new List<(string newPdf, string refPdf, string outPdf, string title)>();
-if (Directory.Exists(pos[0]))
+// Walks up from the current folder and from the tool's folder to the repository's demo assets.
+static string? FindAssets()
 {
-    Directory.CreateDirectory(pos[2]);
-    foreach (var f in Directory.GetFiles(pos[0], "*.pdf").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-    {
-        var name = Path.GetFileNameWithoutExtension(f);
-        var r = Directory.GetFiles(pos[1], "*.pdf").FirstOrDefault(x => string.Equals(Path.GetFileNameWithoutExtension(x), name, StringComparison.OrdinalIgnoreCase));
-        if (r == null) { Console.WriteLine($"{name}: no reference PDF with this name – skipped"); continue; }
-        jobs.Add((f, r, Path.Combine(pos[2], name + "_comparison.pdf"), name));
-    }
+    foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        for (var d = new DirectoryInfo(start); d != null; d = d.Parent)
+        {
+            var a = Path.Combine(d.FullName, "samples", "AIAPdfEngine.Demo", "assets");
+            if (Directory.Exists(Path.Combine(a, "letters"))) return a;
+        }
+    return null;
 }
-else jobs.Add((pos[0], pos[1], pos[2], opt.GetValueOrDefault("title", Path.GetFileNameWithoutExtension(pos[0]))));
-
-int worstAll = 0;
-foreach (var (newPdf, refPdf, outPdf, title) in jobs)
-{
-    var pages = Report.Write(newPdf, refPdf, outPdf, opt.GetValueOrDefault("title", title), style);
-    worstAll = Math.Max(worstAll, pages.Count == 0 ? 0 : pages.Max());
-    Console.WriteLine($"{title,-40} " + string.Join("  ", pages.Select((w, k) => $"p{k + 1}:{"GAR"[w]}")) + $"  -> {outPdf}");
-}
-Console.WriteLine("G = match (up to 0.5pt), A = review (0.5–2pt), R = differs (> 2pt)");
-return 0;

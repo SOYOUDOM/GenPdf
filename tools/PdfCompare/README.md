@@ -8,24 +8,30 @@ It uses only AIAPdfEngine (its PDF reader, content parser and layout) – no bro
 
 ## Run
 
-```bash
-# one pair of files
-dotnet run --project tools/PdfCompare -- new.pdf itext7.pdf report.pdf --title "COI_EN | Policy X001816A00"
+It works on our letters only: `samples/AIAPdfEngine.Demo/assets/letters/<Letter>/` (see the README there).
 
-# whole folders: files with the same name are paired, one report per file (name_comparison.pdf)
-dotnet run --project tools/PdfCompare -- newFolder itext7Folder reportFolder --khmer-font path/to/Hanuman.ttf
+```bash
+# every letter
+dotnet run --project tools/PdfCompare
+
+# only some letters (a prefix is enough) or one template of a letter
+dotnet run --project tools/PdfCompare -- M009858A10 E017471A09
+dotnet run --project tools/PdfCompare -- M009858A10/COI_KH_Schedule
 ```
 
-Options:
+Each template is converted with AIAPdfEngine (pdfHTML default mode, `new FontProvider()` + `AddDirectory(fonts)` like
+production) and compared with its iText7 pages from `compare.txt`. Results go to
+`samples/AIAPdfEngine.Demo/assets/letters-comparison/<Letter>/`: `<Letter>_<Template>_AIAPdfEngine.pdf`,
+`<Letter>_<Template>_iText7.pdf` and `<Letter>_<Template>_comparison.pdf`. A run over all letters also rewrites
+`SUMMARY.md` there.
 
 | Option | Meaning |
 |---|---|
-| `--title "…"` | Report title (single-file mode; folders use the file name) |
-| `--new-label "…"` / `--ref-label "…"` | Captions above the two pages (default "AIAPdfEngine new" / "iText7 reference") |
-| `--khmer-font font.ttf` | Draw Khmer text in the findings panel (otherwise Khmer is shown as `[Khmer]`) |
-| `--note "…"` | Extra note under the assessment of pages that contain Khmer (e.g. which fonts were used) |
+| `--fonts dir` | Production font folder. Default: `letters/fonts/` if it exists (git-ignored – put AIA Everest, Khmer MEF1/MEF2, Arial there once), else the demo fonts |
+| `--out dir` | Report folder (default `letters-comparison`) |
+| `--khmer-font font.ttf` | Font for Khmer text in the findings panel (default: demo `Hanuman.ttf`) |
 
-The console prints one line per file with the result of every page (`G` match, `A` review, `R` differs).
+The console prints one line per template with the result of every page (`G` match, `A` review, `R` differs).
 
 ## What it measures
 
@@ -44,13 +50,3 @@ Not compared: glyph shapes (e.g. Khmer subscripts), colours, fonts. Look at the 
 `Compare.cs` pairs lines, rules and images and turns the differences into findings. `Report.cs` draws the sheet:
 the pages are placed with `PdfPage.CopyAsFormXObject` (vector, nothing is rasterized), the panel text with the
 layout `Canvas`.
-
-## Letters mode
-
-```bash
-dotnet run --project tools/PdfCompare -- --letters lettersFolder fontsFolder outFolder [--khmer-font f.ttf]
-```
-
-Converts every `<letter>/Html/*.html` with AIAPdfEngine and compares it with the iText7 pages named in
-`<letter>/compare.txt`. Report titles and file names carry the letter and the template name; `outFolder/SUMMARY.md`
-lists all results. The letters in `samples/AIAPdfEngine.Demo/assets/letters` are set up for it (see its README).
