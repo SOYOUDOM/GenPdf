@@ -8,9 +8,13 @@ sealed record Finding(int Severity, string Title, string Text, bool Sub = false)
 /// <summary>A difference to mark on a page picture (points from the top-left corner).</summary>
 sealed record Mark(float X0, float Top, float X1, float Bottom, int Severity);
 
+/// <summary>An automatic guess at the root cause of differences, with the engine code to look at first.</summary>
+sealed record Cause(int Severity, string What, string Where);
+
 sealed class PageResult
 {
     public List<Finding> Findings = new();
+    public List<Cause> Causes = new();
     public List<Mark> NewMarks = new(), RefMarks = new();
     public int Worst => Findings.Count == 0 ? 0 : Findings.Max(f => f.Severity);
 }
@@ -29,7 +33,7 @@ static class Compare
     }
 
     /// <summary>Longest common subsequence of two key lists (pairs of indexes), like difflib's matching in order.</summary>
-    static List<(int a, int b)> Lcs(IList<string> a, IList<string> b)
+    internal static List<(int a, int b)> Lcs(IList<string> a, IList<string> b)
     {
         var L = new int[a.Count + 1, b.Count + 1];
         for (int i = a.Count - 1; i >= 0; i--)
@@ -55,11 +59,13 @@ static class Compare
             var other = a ?? b!;
             r.Findings.Add(new(2, "Page missing", $"{(a == null ? newName : refName)} has no page here; the other PDF continues onto it " +
                 $"({other.Lines.Count(l => l.Key.Length > 0)} text lines on it). Pagination differs."));
+            r.Causes.Add(Diagnose.Pagination);
             return r;
         }
         Text(a, b, r, newName, refName);
         Rules(a, b, r, newName, refName);
         Images(a, b, r, newName, refName);
+        Diagnose.Page(a, b, r);
         return r;
     }
 

@@ -6,7 +6,7 @@ using AIAPdfEngine.Kernel.Pdf;
 namespace PdfCompare;
 
 /// <summary>A text line of a page: baseline and edges in points from the page's top-left corner.</summary>
-sealed record TextLine(float Baseline, float X0, float X1, float Size, string Text, string Key);
+sealed record TextLine(float Baseline, float X0, float X1, float Size, string Text, string Key, string Fonts = "");
 
 /// <summary>A visible horizontal rule (table border, hr, underline) or an image, in points from the top-left corner.</summary>
 sealed record Box(float X0, float Top, float X1, float Bottom)
@@ -20,6 +20,8 @@ sealed class PageData
     public List<TextLine> Lines = new();
     public List<Box> Rules = new();
     public List<Box> Images = new();
+    /// <summary>Pixel size of each image in <see cref="Images"/> (same order) – tells a different image file from a different scale.</summary>
+    public List<(int w, int h)> ImagePixels = new();
     public bool Khmer;
 }
 
@@ -37,6 +39,14 @@ sealed class Collector : ITextExtractionStrategy, IGraphicsListener
 
 static class Measure
 {
+    public static string FontName(string n)
+    {
+        n = n.TrimStart('/');
+        int plus = n.IndexOf('+');
+        if (plus == 6) n = n.Substring(7);
+        return n.Replace("-Identity-H", "").Replace(",", "-");
+    }
+
     public static bool IsKhmer(char c) => c >= 'ក' && c <= '៿' || c >= '᧠' && c <= '᧿';
 
     public static PageData Read(PdfPage page)
@@ -65,7 +75,9 @@ static class Measure
                 foreach (var s in seg) text.Append(s.Text);
                 string t = Regex.Replace(text.ToString(), @"\s+", " ").Trim();
                 string key = new string(t.Where(ch => ch < 128 && char.IsLetterOrDigit(ch)).ToArray());
-                d.Lines.Add(new TextLine(bl, seg[0].X - left, seg.Max(s => s.EndX) - left, seg[0].FontSize, t, key.Length >= 2 ? key : ""));
+                // font names without the subset tag ("ABCDEF+Hanuman-Bold" -> "Hanuman-Bold"), in drawing order
+                var fonts = string.Join(", ", seg.Select(s => FontName(s.FontName)).Where(f => f.Length > 0).Distinct());
+                d.Lines.Add(new TextLine(bl, seg[0].X - left, seg.Max(s => s.EndX) - left, seg[0].FontSize, t, key.Length >= 2 ? key : "", fonts));
                 if (t.Any(IsKhmer)) d.Khmer = true;
             }
             foreach (var c in cs.Skip(1))
@@ -110,6 +122,7 @@ static class Measure
         {
             var r = im.Bounds;
             d.Images.Add(new Box(r.GetX() - left, top - (r.GetY() + r.GetHeight()), r.GetX() + r.GetWidth() - left, top - r.GetY()));
+            d.ImagePixels.Add((im.PixelWidth, im.PixelHeight));
         }
         return d;
     }

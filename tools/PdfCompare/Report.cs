@@ -27,6 +27,10 @@ static class Report
     /// <summary>Writes the report and returns the worst severity of every page. When <paramref name="details"/> is given,
     /// the amber/red findings of every page are added to it as Markdown lines (same text as the findings panel).</summary>
     public static List<int> Write(string newPdf, string refPdf, string outPdf, string title, ReportStyle st, List<string>? details = null)
+        => Write(newPdf, refPdf, outPdf, title, st, details, null);
+
+    /// <param name="causes">receives the automatic root-cause hints of every page as Markdown lines</param>
+    public static List<int> Write(string newPdf, string refPdf, string outPdf, string title, ReportStyle st, List<string>? details, List<string>? causes)
     {
         using var newDoc = new PdfDocument(new PdfReader(newPdf));
         using var refDoc = new PdfDocument(new PdfReader(refPdf));
@@ -46,6 +50,12 @@ static class Report
             if (i == 1 && newDoc.GetNumberOfPages() != refDoc.GetNumberOfPages())
                 res.Findings.Insert(0, new(2, "Page count", $"The reference has {refDoc.GetNumberOfPages()} pages, AIAPdfEngine {newDoc.GetNumberOfPages()}."));
             worst.Add(res.Worst);
+            if (causes != null && res.Causes.Count > 0)
+            {
+                causes.Add($"  - Page {i}:");
+                foreach (var c in res.Causes)
+                    causes.Add($"    - [{(c.Severity == 2 ? "R" : "A")}] {c.What.Replace("|", "/")}  \n      *Where:* {c.Where.Replace("|", "/")}");
+            }
             if (details != null && res.Worst > 0)
             {
                 details.Add($"- **Page {i}** ({"GAR"[res.Worst]})");
@@ -113,16 +123,30 @@ static class Report
             // findings panel
             float fx = 28 + 2 * (boxW + 22), fw = W - fx - 28;
             pc.SaveState().SetFillColor(Panel).RoundRectangle(fx, top - boxH, fw, boxH + 6, 10).Fill().RestoreState();
-            using (var cv = new Canvas(pc, new Rectangle(fx + 16, top - boxH + 120, fw - 32, boxH - 130)))
+            // upper part: measured differences; lower part: automatic root-cause hints (fixed rules, always re-check)
+            float causesH = res.Causes.Count == 0 ? 0 : Math.Min(330, 70 + 58 * res.Causes.Count);
+            using (var cv = new Canvas(pc, new Rectangle(fx + 16, top - boxH + 120 + causesH, fw - 32, boxH - 130 - causesH)))
             {
                 cv.Add(P("Difference from the reference", bold, 15, Ink).SetMarginBottom(12));
                 int num = 0;
-                foreach (var f in res.Findings.Take(14))
+                foreach (var f in res.Findings.Take(12))
                 {
                     var c = SevColor[f.Severity];
                     if (!f.Sub) cv.Add(P($"{++num}. {f.Title}", bold, 11, c).SetMarginTop(6));
                     else cv.Add(P("• " + f.Title, bold, 8.5f, c).SetMarginLeft(14).SetMarginTop(3));
                     cv.Add(P(f.Text, regular, 9.5f, Ink).SetMarginLeft(f.Sub ? 22 : 0));
+                }
+            }
+            if (causesH > 0)
+            {
+                pc.SaveState().SetStrokeColor(Muted).SetLineWidth(0.5f).MoveTo(fx + 16, top - boxH + 116 + causesH).LineTo(fx + fw - 16, top - boxH + 116 + causesH).Stroke().RestoreState();
+                using var cv = new Canvas(pc, new Rectangle(fx + 16, top - boxH + 112, fw - 32, causesH));
+                cv.Add(P("Probable cause & where to look (automatic guess – always re-analyse)", bold, 11.5f, Ink).SetMarginBottom(4));
+                int num = 0;
+                foreach (var c in res.Causes.Take(5))
+                {
+                    cv.Add(P($"{++num}. {c.What}", regular, 8.5f, SevColor[c.Severity]).SetMarginTop(4));
+                    cv.Add(P("Where: " + c.Where, regular, 7.5f, Muted).SetMarginLeft(10));
                 }
             }
             using (var cv = new Canvas(pc, new Rectangle(fx + 16, top - boxH + 10, fw - 32, 100)))

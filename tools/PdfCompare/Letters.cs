@@ -51,6 +51,7 @@ static class Letters
         {
             $"# Letter comparison {Path.GetFileName(runDir)}: AIAPdfEngine vs iText7 production",
             "",
+            $"Every template was converted again in this run ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) with the current AIAPdfEngine build and compared with the existing iText7 output.",
             "G = match (up to 0.5pt), A = review (0.5–2pt), R = differs (> 2pt). LANGUAGE = the two pages are not in the same language.",
             "",
             "| Letter | Template | Fonts | iText7 reference (pages) | Result per page | Report |",
@@ -88,7 +89,8 @@ static class Letters
                 var report = Path.Combine(letterOut, $"{letter}_{stem}_comparison.pdf");
                 style.Source = $"iText7: {m.file}, page {m.pages} | fonts: {map.Fonts}";
                 var found = new List<string>();
-                var pages = Report.Write(newPdf, refPdf, report, $"{letter} | {template}", style, found);
+                var causes = new List<string>();
+                var pages = Report.Write(newPdf, refPdf, report, $"{letter} | {template}", style, found, causes);
                 var res = string.Join(" ", pages.Select((w, k) => $"p{k + 1}:{"GAR"[w]}"));
                 var lang = LanguageCheck(newPdf, refPdf);
                 if (lang != null) { mismatches++; res += " LANGUAGE: " + lang; found.Insert(0, "- [R] LANGUAGE: " + lang); }
@@ -98,6 +100,11 @@ static class Letters
                     details.Add($"### {letter} / {template} ({res})");
                     details.Add($"iText7: {m.file}, page {m.pages}. Report: {letter}/{Path.GetFileName(report)}");
                     details.AddRange(found);
+                    if (causes.Count > 0)
+                    {
+                        details.Add("- *Probable cause & where to look (automatic guess from fixed rules – always re-analyse):*");
+                        details.AddRange(causes);
+                    }
                 }
                 Console.WriteLine($"{letter,-24} {template,-22} {res}");
                 summary.Add($"| {letter} | {template} | {map.Fonts} | {m.file} ({m.pages}) | {res} | [{Path.GetFileName(report)}]({Link(letter, report)}) |");
