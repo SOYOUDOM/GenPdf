@@ -8,30 +8,39 @@ It uses only AIAPdfEngine (its PDF reader, content parser and layout) – no bro
 
 ## Run
 
-It works on our letters only: `samples/AIAPdfEngine.Demo/assets/letters/<Letter>/` (see the README there).
+It compares **all** our letters (`samples/AIAPdfEngine.Demo/assets/letters/<Letter>/`, see the README there) in one go;
+there are no arguments:
 
 ```bash
-# every letter
 dotnet run --project tools/PdfCompare
-
-# only some letters (a prefix is enough) or one template of a letter
-dotnet run --project tools/PdfCompare -- M009858A10 E017471A09
-dotnet run --project tools/PdfCompare -- M009858A10/COI_KH_Schedule
 ```
 
-Each template is converted with AIAPdfEngine (pdfHTML default mode, `new FontProvider()` + `AddDirectory(fonts)` like
-production) and compared with its iText7 pages from `compare.txt`. Results go to
-`samples/AIAPdfEngine.Demo/assets/letters-comparison/<Letter>/`: `<Letter>_<Template>_AIAPdfEngine.pdf`,
-`<Letter>_<Template>_iText7.pdf` and `<Letter>_<Template>_comparison.pdf`. A run over all letters also rewrites
-`SUMMARY.md` there.
+In Visual Studio: set **PdfCompare** as startup project and press F5 (it finds the repository from its bin folder).
 
-| Option | Meaning |
-|---|---|
-| `--fonts dir` | Production font folder. Default: `letters/fonts/` if it exists (git-ignored – put AIA Everest, Khmer MEF1/MEF2, Arial there once), else the demo fonts |
-| `--out dir` | Report folder (default `letters-comparison`) |
-| `--khmer-font font.ttf` | Font for Khmer text in the findings panel (default: demo `Hanuman.ttf`) |
+Before converting anything it checks that every letter has a `compare.txt`, every template has a line in it, every
+iText7 file exists and every font folder is present (`letters/fonts/<folder>`, git-ignored – see its README). If
+something is missing it stops and lists it, so no template is silently skipped.
+
+Each template is converted with AIAPdfEngine (pdfHTML default mode, `new FontProvider()` + `AddDirectory(<the letter's
+font folder>)` like production) and compared with its iText7 pages. Each run writes a new folder; older runs stay:
+
+```
+Letter-Comparison/                                  (repository root, git-ignored)
+  Letters-comparison_20261214_101425/
+    SUMMARY.md                                      every template, result per page, links
+    A258435A09_KapeaPakthom/
+      A258435A09_KapeaPakthom_COI_comparison.pdf    report: header = letter | template, iText7 file + pages, fonts
+      A258435A09_KapeaPakthom_COI_AIAPdfEngine.pdf  the template converted now
+      A258435A09_KapeaPakthom_COI_iText7.pdf        the iText7 pages of that template
+    M009858A10/ ...
+  Letters-comparison_20261214_101515/ ...
+```
 
 The console prints one line per template with the result of every page (`G` match, `A` review, `R` differs).
+A **language check** compares each page pair: if a Khmer page is paired with an English page (a wrong `compare.txt`
+line) the template is marked `LANGUAGE: ...` and the program exits with code 1. `SUMMARY.md` also lists the iText7 files
+that are not compared page by page (password copies, combined certificates whose pages are covered by the per-language
+files).
 
 ## What it measures
 

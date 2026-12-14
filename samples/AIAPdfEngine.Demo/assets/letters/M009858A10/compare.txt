@@ -1,4 +1,6 @@
-# template | iText7 reference file (in iText7/) | pages (1-2, all, last)
+# template | iText7 reference file (in iText7/) | pages (1-2, all, last; '-' = no iText7 file)
+# fonts | folder under letters/fonts/ that production registers for this letter
+fonts | IMR_FONTS
 COI_EN.html | iText7_M009858A10_CCOI_20240304 EN.pdf | 1
 COI_EN_Schedule.html | iText7_M009858A10_CCOI_20240304 EN.pdf | 2-3
 COI_KH.html | iText7_M009858A10_CCOI_20240304 KH.pdf | 1-2

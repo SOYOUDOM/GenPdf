@@ -1,29 +1,16 @@
-// PdfCompare: converts our letter templates (samples/AIAPdfEngine.Demo/assets/letters/<Letter>/Html/*.html) with
-// AIAPdfEngine and compares each one page by page with its iText7 production pages (listed in <Letter>/compare.txt).
-// Writes an A3 report per template with both pages side by side and the measured differences.
-// Uses only AIAPdfEngine – no browser, no other tools.
+// PdfCompare: compares ALL our letter templates with their iText7 production output.
 //
-//   dotnet run --project tools/PdfCompare                                  all letters
-//   dotnet run --project tools/PdfCompare -- M009858A10 E017471A09         only these letters
-//   dotnet run --project tools/PdfCompare -- M009858A10/COI_KH             only one template of a letter
+//   dotnet run --project tools/PdfCompare        (or F5 in Visual Studio with PdfCompare as startup project)
 //
-// Options: --fonts dir   production fonts (default: letters/fonts if it exists, else the demo fonts)
-//          --out dir     report folder (default: samples/AIAPdfEngine.Demo/assets/letters-comparison)
-//          --khmer-font f.ttf   font for Khmer text in the findings panel (default: demo Hanuman.ttf)
+// For every letter in samples/AIAPdfEngine.Demo/assets/letters/<Letter>/ it converts each Html/*.html with AIAPdfEngine
+// (fonts from letters/fonts/<folder named in compare.txt>) and compares it page by page with the iText7 pages listed in
+// <Letter>/compare.txt. Each run writes a new folder, older runs are kept:
+//
+//   Letter-Comparison/Letters-comparison_yyyyMMdd_HHmmss/<Letter>/<Letter>_<Template>_comparison.pdf (+ both PDFs)
+//   Letter-Comparison/Letters-comparison_yyyyMMdd_HHmmss/SUMMARY.md
+//
+// Letter-Comparison/ and letters/fonts/ are git-ignored. Uses only AIAPdfEngine – no browser, no other tools.
 using PdfCompare;
-
-var filters = new List<string>();
-var opt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-for (int i = 0; i < args.Length; i++)
-{
-    if (args[i] == "-h" || args[i] == "--help") return Usage();
-    if (args[i].StartsWith("--"))
-    {
-        if (i + 1 >= args.Length) return Usage();
-        opt[args[i].Substring(2)] = args[++i];
-    }
-    else filters.Add(args[i]);
-}
 
 var assets = FindAssets();
 if (assets == null)
@@ -32,28 +19,28 @@ if (assets == null)
     return 2;
 }
 var letters = Path.Combine(assets, "letters");
-var fonts = opt.GetValueOrDefault("fonts")
-            ?? (Directory.Exists(Path.Combine(letters, "fonts")) ? Path.Combine(letters, "fonts") : Path.Combine(assets, "fonts"));
-var outDir = opt.GetValueOrDefault("out") ?? Path.Combine(assets, "letters-comparison");
-var khmer = opt.GetValueOrDefault("khmer-font") ?? Path.Combine(assets, "fonts", "Hanuman.ttf");
-if (!Directory.Exists(fonts)) { Console.Error.WriteLine($"Fonts folder not found: {fonts}"); return 2; }
-if (!opt.ContainsKey("fonts") && !fonts.StartsWith(letters))
-    Console.WriteLine($"Note: using the demo fonts ({fonts}). Put the production fonts (AIA Everest, Khmer MEF1/MEF2, Arial…) " +
-                      $"in {Path.Combine(letters, "fonts")} or pass --fonts <dir> for a real comparison.");
+var fonts = Path.Combine(letters, "fonts");
+var repoRoot = Path.GetFullPath(Path.Combine(assets, "..", "..", ".."));
+var runDir = Path.Combine(repoRoot, "Letter-Comparison", "Letters-comparison_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
 
-var style = new ReportStyle { KhmerFont = File.Exists(khmer) ? khmer : null };
-Compare.PanelHasKhmer = style.KhmerFont != null;
-Console.WriteLine($"Letters: {letters}\nFonts:   {fonts}\nReports: {outDir}\n");
-return Letters.Run(letters, fonts, outDir, style, filters);
-
-static int Usage()
+// Nothing is converted until every letter, template, iText7 file and font folder is in place, so no file is missed.
+var problems = Letters.Check(letters, fonts);
+if (problems.Count > 0)
 {
-    Console.Error.WriteLine("usage: PdfCompare [Letter | Letter/Template ...] [--fonts dir] [--out dir] [--khmer-font f.ttf]");
-    Console.Error.WriteLine("       no letter given = all letters in samples/AIAPdfEngine.Demo/assets/letters");
+    Console.Error.WriteLine("Cannot start – fix these first:");
+    foreach (var p in problems) Console.Error.WriteLine("  " + p);
+    Console.Error.WriteLine($"Fonts go into {fonts}/<folder>/ (see the README there).");
     return 2;
 }
 
-// Walks up from the current folder and from the tool's folder to the repository's demo assets.
+// Khmer text in the findings panel is drawn with the bundled demo Hanuman (OFL); without it Khmer shows as [Khmer].
+var khmer = Path.Combine(assets, "fonts", "Hanuman.ttf");
+var style = new ReportStyle { KhmerFont = File.Exists(khmer) ? khmer : null };
+Compare.PanelHasKhmer = style.KhmerFont != null;
+Console.WriteLine($"Letters: {letters}\nFonts:   {fonts}\nOutput:  {runDir}\n");
+return Letters.Run(letters, fonts, runDir, style);
+
+// Walks up from the current folder and from the program's folder to the repository's demo assets.
 static string? FindAssets()
 {
     foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })

@@ -10,4 +10,7 @@ tools/shaping/fuzz.txt
 /samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Bold.ttf
 /samples/AIAPdfEngine.Demo/assets/fonts/Hanuman-Regular.ttf
 /--*.png
-/samples/AIAPdfEngine.Demo/assets/letters/fonts/
+/samples/AIAPdfEngine.Demo/assets/letters/fonts/*
+!/samples/AIAPdfEngine.Demo/assets/letters/fonts/README.md
+/samples/AIAPdfEngine.Demo/assets/letters-comparison/
+/Letter-Comparison/

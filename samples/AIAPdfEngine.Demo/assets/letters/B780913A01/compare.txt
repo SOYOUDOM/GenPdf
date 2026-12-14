@@ -1,3 +1,5 @@
-# template | iText7 reference file (in iText7/) | pages (1-2, all, last)
+# template | iText7 reference file (in iText7/) | pages (1-2, all, last; '-' = no iText7 file)
+# fonts | folder under letters/fonts/ that production registers for this letter
+fonts | LRI_FONTS
 COI.html | iText7_B780913A01_LRICOI_20260901.pdf | 1
 COI_ADDR.html | - | -

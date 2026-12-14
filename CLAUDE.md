@@ -40,7 +40,7 @@ dotnet run --project tools/HtmlToPdf -- in.html out.pdf [--chrome] [--no-shrink]
 tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-to-PDF (A4), rasterized to html-compare/*.png
 tools/template-check/check.sh templatesDir fontsDir   # every template: pdfHTML | Chrome mode | Chrome, page counts + word-position score (see its README)
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
-dotnet run --project tools/PdfCompare [-- Letter|Letter/Template ...] [--fonts dir]   # convert our letter templates + report each vs its iText7 pages (assets/letters, see its README)
+dotnet run --project tools/PdfCompare        # ALL letter templates vs iText7 -> Letter-Comparison/Letters-comparison_<time>/ (fonts: assets/letters/fonts, git-ignored; never edit the templates)
 ```
 Tests are a plain console app (`tests/AIAPdfEngine.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
 no test framework package. Add new tests there.

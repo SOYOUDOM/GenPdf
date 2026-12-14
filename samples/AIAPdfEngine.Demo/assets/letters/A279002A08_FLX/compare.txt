@@ -1,4 +1,6 @@
-# template | iText7 reference file (in iText7/) | pages (1-2, all, last)
+# template | iText7 reference file (in iText7/) | pages (1-2, all, last; '-' = no iText7 file)
+# fonts | folder under letters/fonts/ that production registers for this letter
+fonts | FLX_FONTS
 COI_KH.html | iText7_A279002A08_CCOI_20261202.pdf | 1
 COI_EN.html | iText7_A279002A08_CCOI_20261202.pdf | 2
 COI_ADDR.html | iText7_A279002A08_COIADDR_20261202.pdf | last
