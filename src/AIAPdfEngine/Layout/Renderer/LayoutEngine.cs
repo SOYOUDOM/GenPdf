@@ -1165,10 +1165,10 @@ internal static partial class LayoutEngine
         }
     }
 
-    /// <summary>How far synthetic bold grows a glyph outline on each side, in points. Chrome's printed PDFs embolden the
-    /// outline by 1/32 em in total (Skia's fake-bold ratio for large sizes - the PDF glyphs are built at the em size), so
-    /// 1/64 em on each side, whatever the text size (measured: ink of bold/regular Khmer at 12, 20 and 32px).</summary>
-    internal static float SyntheticBoldOutset(float sizePt) => sizePt / 64f;
+    /// <summary>How far synthetic bold grows a glyph outline on each side, in points: 1/128 em. Chrome's printed PDFs use
+    /// 1/64 em per side (1/32 em in total, measured), but on the user's screens that closed up small Khmer text
+    /// (Khmer MEF1 at 9pt, dense subscript stacks) - so AIAPdfEngine emboldens half as much: still clearly bold, readable.</summary>
+    internal static float SyntheticBoldOutset(float sizePt) => sizePt / 128f;
 
     /// <summary>Width of the paragraph's text without wrapping (longest hard line).</summary>
     internal static float UnwrappedWidth(Paragraph p, Ctx c) => TextWidths(p, c).max;
