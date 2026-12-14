@@ -23,6 +23,14 @@ sealed class PageData
     /// <summary>Pixel size of each image in <see cref="Images"/> (same order) – tells a different image file from a different scale.</summary>
     public List<(int w, int h)> ImagePixels = new();
     public bool Khmer;
+    /// <summary>Visible non-Khmer characters per font face (subset tag removed). Khmer is not counted: iText's Khmer text
+    /// reads back in glyph order, so its character count is not comparable.</summary>
+    public Dictionary<string, int> CharsPerFont = new();
+    /// <summary>Font faces that draw Khmer on this page.</summary>
+    public HashSet<string> KhmerFonts = new();
+    /// <summary>Visible characters drawn with an outline stroke (text render mode 1, 2, 5, 6: synthetic bold or outlined
+    /// text) per font face – such text looks heavier than the font, whatever its position.</summary>
+    public Dictionary<string, int> StrokedChars = new();
 }
 
 /// <summary>Reads text, painted paths and images of a page with AIAPdfEngine's content parser.</summary>
@@ -56,6 +64,17 @@ static class Measure
         var box = page.GetCropBox();
         float top = box.GetY() + box.GetHeight(), left = box.GetX();
         var d = new PageData { Width = box.GetWidth(), Height = box.GetHeight() };
+
+        foreach (var c in col.Chunks)
+        {
+            int n = c.Text.Count(ch => !char.IsWhiteSpace(ch));
+            if (n == 0 || c.RenderMode is 3 or 7) continue;
+            string f = FontName(c.FontName);
+            int latin = c.Text.Count(ch => !char.IsWhiteSpace(ch) && !IsKhmer(ch));
+            if (latin > 0) d.CharsPerFont[f] = d.CharsPerFont.GetValueOrDefault(f) + latin;
+            if (c.Text.Any(IsKhmer)) d.KhmerFonts.Add(f);
+            if (c.RenderMode is 1 or 2 or 5 or 6) d.StrokedChars[f] = d.StrokedChars.GetValueOrDefault(f) + n;
+        }
 
         // text: chunks on one baseline (within 1pt) form a line; a gap wider than 12pt starts a new line
         var rows = new List<(float bl, List<TextChunk> cs)>();

@@ -14,6 +14,8 @@ public sealed class TextChunk
     public float FontSize { get; init; }
     public float SpaceWidth { get; init; }
     public string FontName { get; init; } = "";
+    /// <summary>Text rendering mode (Tr) the chunk was shown with: 0 fill, 1 stroke, 2 fill + stroke, 3 invisible, 4–7 with clipping.</summary>
+    public int RenderMode { get; init; }
 }
 
 public interface ITextExtractionStrategy
@@ -137,6 +139,7 @@ public class PdfCanvasProcessor
         public AffineTransform Ctm = AffineTransform.Identity;
         public FontDecoder? Font;
         public float FontSize = 12, Tc, Tw, Tz = 100, TL, Rise, LineWidth = 1;
+        public int Tr;
         public GState Clone() => (GState)MemberwiseClone();
     }
 
@@ -211,6 +214,7 @@ public class PdfCanvasProcessor
                 case "Tc": gs.Tc = F(0); break;
                 case "Tw": gs.Tw = F(0); break;
                 case "Tz": gs.Tz = F(0); break;
+                case "Tr": gs.Tr = (int)F(0); break;
                 case "TL": gs.TL = F(0); break;
                 case "Ts": gs.Rise = F(0); break;
                 case "Td": tlm = AffineTransform.Translate(F(0), F(1)).Multiply(tlm); tm = tlm; break;
@@ -311,7 +315,8 @@ public class PdfCanvasProcessor
         _strategy.EventOccurred(new TextChunk
         {
             Text = span.Text, X = span.First.X, Y = span.First.Y, EndX = span.Last!.EndX,
-            FontSize = span.First.FontSize, SpaceWidth = span.First.SpaceWidth, FontName = span.First.FontName
+            FontSize = span.First.FontSize, SpaceWidth = span.First.SpaceWidth, FontName = span.First.FontName,
+            RenderMode = span.First.RenderMode
         });
     }
 
@@ -347,7 +352,7 @@ public class PdfCanvasProcessor
         {
             Text = sb.ToString(), X = (float)x0, Y = (float)y0, EndX = (float)x1, FontSize = effSize,
             SpaceWidth = (float)(font.Width(32) / 1000f * gs.FontSize * sx * scale) is var spw && spw > 0 ? spw : effSize * 0.25f,
-            FontName = font.Name
+            FontName = font.Name, RenderMode = gs.Tr
         });
     }
 

@@ -63,10 +63,40 @@ static class Compare
             return r;
         }
         Text(a, b, r, newName, refName);
+        TextStyle(a, b, r, newName, refName);
         Rules(a, b, r, newName, refName);
         Images(a, b, r, newName, refName);
         Diagnose.Page(a, b, r);
         return r;
+    }
+
+    /// <summary>How the text is drawn, independent of positions: characters drawn with an outline stroke (synthetic bold,
+    /// outlined text) and the share of each font face. A heavier or different face does not move anything, so the position
+    /// checks cannot see it.</summary>
+    static void TextStyle(PageData a, PageData b, PageResult r, string newName, string refName)
+    {
+        int sa = a.StrokedChars.Values.Sum(), sb = b.StrokedChars.Values.Sum();
+        if (sa != sb)
+        {
+            string Where(PageData d) => d.StrokedChars.Count == 0 ? "none" :
+                string.Join(", ", d.StrokedChars.OrderByDescending(k => k.Value).Select(k => $"{k.Key} {k.Value}"));
+            r.Findings.Add(new(Math.Abs(sa - sb) > 2 ? 2 : 1, "Text weight",
+                $"Characters drawn with an outline stroke (synthetic bold / outlined text): {newName} {sa} ({Where(a)}), " +
+                $"{refName} {sb} ({Where(b)}). Such text looks heavier than the font although nothing moves."));
+            r.Causes.Add(Diagnose.Stroke);
+        }
+        int ta = Math.Max(1, a.CharsPerFont.Values.Sum()), tb = Math.Max(1, b.CharsPerFont.Values.Sum());
+        var faces = a.CharsPerFont.Keys.Union(b.CharsPerFont.Keys)
+            .Select(f => (f, na: a.CharsPerFont.GetValueOrDefault(f), nb: b.CharsPerFont.GetValueOrDefault(f)))
+            // a face missing on one side, or its share of the page's characters changed by more than 2 points and 5 characters
+            .Where(x => Math.Abs(x.na - x.nb) > 5 && (x.na == 0 || x.nb == 0 || Math.Abs(100f * x.na / ta - 100f * x.nb / tb) > 2))
+            .OrderByDescending(x => Math.Abs(x.na - x.nb)).ToList();
+        var notes = faces.Take(4).Select(x => $"{x.f} {x.na} / {x.nb} characters").ToList();
+        foreach (var f in a.KhmerFonts.Except(b.KhmerFonts)) notes.Add($"Khmer in {f} only in {newName}");
+        foreach (var f in b.KhmerFonts.Except(a.KhmerFonts)) notes.Add($"Khmer in {f} only in {refName}");
+        if (notes.Count > 0)
+            r.Findings.Add(new(1, "Font faces", "Text drawn in other font faces (" + newName + " / " + refName + "): " +
+                string.Join(", ", notes) + ". Text may be drawn in another face or weight."));
     }
 
     static void Text(PageData a, PageData b, PageResult r, string newName, string refName)

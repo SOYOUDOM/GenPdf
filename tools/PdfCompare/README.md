@@ -36,7 +36,9 @@ What happens, in order:
    production: `new FontProvider()` + `AddDirectory(letters/fonts/<the letter's folder>)`.
 3. **Cut the iText7 reference** – the pages of that template are copied out of the iText7 file named in `compare.txt`
    (e.g. pages 3–4 of the Khmer certificate = the Khmer benefits schedule).
-4. **Measure and compare** each page pair: text lines (baseline, left edge, width, font), table rules, images.
+4. **Measure and compare** each page pair: text lines (baseline, left edge, width, font), table rules, images, and
+   **how the text is drawn** – characters drawn with an outline stroke (synthetic bold) and the font faces used on the
+   page (Khmer included). A heavier face or fake bold moves nothing, so the position checks alone would call it green.
 5. **Language check** – a Khmer page paired with an English page means a wrong `compare.txt` line: reported as
    `LANGUAGE`, and the program exits with code 1.
 6. **Diagnose** – fixed rules turn the measured pattern into a probable cause and the engine code to look at (section 5).
@@ -93,6 +95,8 @@ files that implement it. Treat them as a starting point – the real root cause 
 | Several pieces on the same row move sideways by different amounts | table column widths | `Layout/Renderer/ITextTableWidths.cs`, `Html/HtmlConverter.cs` (colspan, widths) |
 | One line is wider/narrower | glyph widths: font face or size, spacing, justification | `Html/FontProvider.cs`, `Layout/Renderer/LayoutEngine.cs` |
 | One line has the same width but starts elsewhere | alignment, indent, padding, container width | `Layout/Renderer/LayoutEngine.cs`, `Html/HtmlConverter.cs` |
+| `Text weight`: characters drawn with an outline stroke on one side only | synthetic (fake) bold – iText7 never draws it; AIAPdfEngine only in Chrome mode | `Html/HtmlConverter.cs` (`AddRun`, `FONT_SYNTHESIS_BOLD`), `Layout/Renderer/LayoutEngine.cs` (`Run.BoldSim`) |
+| `Font faces`: a face used on one side only, or its share of the page changed | font face selection (family, weight, fallback for digits/punctuation inside Khmer text) | `Html/FontProvider.cs` (`Find`, `ITextScore`), the letter's font folder |
 | A line uses another font than iText7 | font face selection (family, weight, fallback order) | `Html/FontProvider.cs` (`Find`, `ITextScore`), the letter's font folder |
 | The same text is split into lines differently | line breaking or available width | `Layout/KhmerWordBreaker.cs`, `Layout/Renderer/LayoutEngine.cs` (`BreakLines`) |
 | Khmer lines have no partner at the same height | a Khmer paragraph wraps differently or moved | as above |

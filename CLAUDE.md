@@ -190,10 +190,13 @@ no test framework package. Add new tests there.
   bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per
   text line. iText code (AGPL) is only read for behaviour – never copy it. Without pdfCalligraph iText neither shapes
   nor word-breaks Khmer, so such a reference is exact for Latin pages only.
-  Both modes: bold text drawn in a font without a bold weight – the primary font or a fallback that draws some of its
-  characters (the Khmer font next to bold AIA Everest) – is emboldened like Chrome (`Property.FONT_SYNTHESIS_BOLD`, per
-  fallback segment: fill + stroke, advances unchanged; `font-synthesis(-weight): none` turns it off). pdfHTML leaves such
-  text regular; we embolden in the default mode too on purpose (user's request; positions stay identical to pdfHTML).
+  Synthetic bold: **Chrome mode only** – bold text drawn in a font without a bold weight (the primary font or a fallback
+  that draws some of its characters, e.g. the Khmer font next to bold AIA Everest) is emboldened like Chrome
+  (`Property.FONT_SYNTHESIS_BOLD`, per fallback segment: fill + stroke, advances unchanged; `font-synthesis(-weight): none`
+  turns it off). The default (pdfHTML) mode never emboldens, like iText 7: such text stays regular (e.g. Khmer MEF1/MEF2,
+  which have no bold file). Lesson: emboldening in the default mode once made the FLX Khmer letters look far heavier than
+  production although every position matched – appearance must follow the reference engine too, not only positions.
+  `tools/PdfCompare` therefore also compares how text is drawn (stroked characters, font faces per page).
   `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
   `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
   clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless

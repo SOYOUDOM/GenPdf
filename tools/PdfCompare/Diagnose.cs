@@ -13,6 +13,10 @@ static class Diagnose
     const string TableRows = "Layout/Renderer/LayoutEngine.cs – table rows (cell padding, Cell.ContentMinHeight, vertical-align)";
     const string ColumnWidths = "Layout/Renderer/ITextTableWidths.cs – pdfHTML column widths; Html/HtmlConverter.cs – colspan/rowspan (SpanAttr), <col>/width hints";
     const string Images = "Html/HtmlConverter.cs – <img> width/height (attributes, CSS, Image.NoShrink); Layout/Renderer/LayoutEngine.cs – inline image line boxes";
+    public static readonly Cause Stroke = new(2, "Text is drawn with an outline stroke on one side only: synthetic bold " +
+        "(text render mode 2) for bold text whose font has no bold face. iText7 pdfHTML never emboldens; Chrome does.",
+        "Html/HtmlConverter.cs – AddRun (Property.FONT_SYNTHESIS_BOLD, only in Chrome mode); Layout/Renderer/LayoutEngine.cs – " +
+        "MakeRun/CloneRun (Run.BoldSim) and the stroke width where BoldSim is drawn");
     const string Fonts = "Html/FontProvider.cs – Find / ITextScore (face selection for font-family, weight, italic, fallback order)";
     const string Breaking = "Layout/KhmerWordBreaker.cs (Khmer words), Layout/Renderer/LayoutEngine.cs – BreakLines (break opportunities, available width)";
     const string Borders = "Layout/Borders.cs, Layout/Renderer/LayoutEngine.cs – collapsed/separate table borders; Html/StyleResolver.cs – border shorthands";
