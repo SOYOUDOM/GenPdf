@@ -17,7 +17,7 @@ public static class PdfSecurityScanner
     /// <item>"Corrupted PDF Structure: ...": the file could not be read as a PDF.</item>
     /// </list>
     /// Password-protected documents that cannot be opened without a password are let through (no finding).
-    /// Legacy-encrypted files (RC4/AES-128) are checked without decryption unless AIAPdfEngine.LegacyEncryption is enabled.
+    /// Legacy-encrypted files (RC4/AES-128) are checked without decryption (AIAPdfEngine has no MD5/RC4).
     /// The stream is read from the start and its position is restored afterwards when it can seek; it is not closed.
     /// </summary>
     public static List<string> FindDangerousFeatures(Stream stream)
@@ -33,7 +33,7 @@ public static class PdfSecurityScanner
 
         try
         {
-            // Without AIAPdfEngine.LegacyEncryption, RC4/AES-128 files are checked without decrypting them: the
+            // RC4/AES-128 files (no MD5/RC4 in this library) are checked without decrypting them: the
             // structure (dictionaries, names such as /S /JavaScript) is never encrypted in PDF, only strings and streams.
             using var reader = new PdfReader(stream, new ReaderProperties { SkipUnsupportedDecryption = true });
 
@@ -48,7 +48,7 @@ public static class PdfSecurityScanner
             catch (Exception) when (reader.StructureOnly)
             {
                 // e.g. the catalog sits in an encrypted object stream
-                findings.Add("Legacy encrypted PDF (RC4/AES-128) could not be inspected: enable AIAPdfEngine.LegacyEncryption");
+                findings.Add("Legacy encrypted PDF (RC4/AES-128) could not be inspected (the catalog is encrypted)");
                 return findings;
             }
             using var _ = pdf;

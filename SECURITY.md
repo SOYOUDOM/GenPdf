@@ -12,22 +12,13 @@
 A test (`Core DLL references no MD5, HttpClient, ...`) fails the build's test run if `AIAPdfEngine.dll` references
 `MD5`, `SHA1`, `HttpClient`, `WebClient`, `System.Random` or `Process`.
 
-### Legacy PDF encryption (MD5 / RC4)
+### Legacy PDF encryption (MD5 / RC4) is not supported
 
 ISO 32000-1 §7.6.3.3 defines the keys of the standard security handler revisions 2–4 (RC4-40, RC4-128, AES-128) with
-MD5, and RC4 as their cipher. `AIAPdfEngine.dll` contains neither. New documents are encrypted with AES-256 (revision 6,
-SHA-256/384/512 key derivation).
-
-Applications that must open existing PDFs encrypted the old way can reference the optional
-`AIAPdfEngine.LegacyEncryption.dll` and call `LegacyEncryptionSupport.Enable()`. Typical examples are older statements
-protected by an owner password. The add-on also lets them write such files for very old viewers. Without the add-on these
-files throw `UnsupportedEncryptionException`. `PdfSecurityScanner.FindDangerousFeatures` still inspects them, because PDF
-never encrypts the document structure.
-
-If an application deploys the add-on, a scanner will report its MD5 use (CWE-327). Suggested mitigation text: *"MD5 and
-RC4 are required by ISO 32000-1 §7.6.3.3 to open PDF files encrypted with the legacy standard security handler (R2–R4).
-They are used only for that, in a separate optional assembly. New documents are encrypted with AES-256 (R6, SHA-2). MD5
-is not used for authentication, integrity or password storage."*
+MD5, and RC4 as their cipher. AIAPdfEngine contains neither (CWE-327), and there is no add-on assembly for them any more.
+Documents are encrypted with AES-256 (revision 6, SHA-256/384/512 key derivation). Opening or writing an RC4/AES-128 file
+throws `UnsupportedEncryptionException`. `PdfSecurityScanner.FindDangerousFeatures` still inspects such files, because
+PDF never encrypts the document structure.
 
 ## Checking uploaded PDFs
 

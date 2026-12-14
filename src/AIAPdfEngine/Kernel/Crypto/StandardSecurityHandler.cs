@@ -78,7 +78,7 @@ internal sealed class StandardSecurityHandler
         }
         else
         {
-            // Revision 3 (RC4-128) and 4 (AES-128) share the key derivation (MD5/RC4: AIAPdfEngine.LegacyEncryption).
+            // Revision 3 (RC4-128) and 4 (AES-128) share the key derivation (MD5/RC4: refused unless LegacyEncryption has algorithms).
             LegacyEncryption.EnsureEnabled();
             var userPad = PadPassword(userPassword);
             var ownerPad = PadPassword(ownerPassword);

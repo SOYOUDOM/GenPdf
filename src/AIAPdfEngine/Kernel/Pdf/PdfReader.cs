@@ -455,7 +455,7 @@ public class PdfReader : IDisposable
                 return;
             }
 
-            LegacyEncryption.EnsureEnabled(); // revisions 2-4: MD5/RC4 (AIAPdfEngine.LegacyEncryption)
+            LegacyEncryption.EnsureEnabled(); // revisions 2-4: MD5/RC4, not in this library (throws)
             int len = _r == 2 ? 5 : (enc.GetAsInt("Length") ?? 40) / 8;
             byte[] KeyFromUserPad(byte[] userPad)
             {

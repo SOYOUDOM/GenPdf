@@ -28,7 +28,6 @@ If you know iText 7, most of the code reads the same: change the `iText.` namesp
 
 ```
 AIAPdfEngine.sln
-├─ src/AIAPdfEngine.LegacyEncryption/  optional add-on: RC4 / AES-128 encryption (MD5), see SECURITY.md
 ├─ src/AIAPdfEngine/                 the library (.NET Standard 2.0, no package references)
 │  ├─ Kernel/Pdf                PdfDocument, PdfWriter, PdfReader, PdfPage, objects, filters, navigation
 │  ├─ Kernel/Canvas             PdfCanvas, PdfFormXObject, PdfImageXObject, PdfExtGState, PdfShading
@@ -108,7 +107,7 @@ The library has no package references. The only package the build restores is Mi
 | **Forms** | Text (single, multiline, password, comb), check box, radio group, combo box, list box, push button | ✅ with generated appearances |
 | | Fill existing forms, read values, remove fields, flatten | ✅ |
 | | XFA forms, JavaScript formatting/calculation | ❌ |
-| **Security** | Password encryption AES-256 with permissions; RC4-128 / AES-128 with the `AIAPdfEngine.LegacyEncryption` add-on | ✅ |
+| **Security** | Password encryption AES-256 with permissions (RC4 / AES-128 are refused: they need MD5/RC4, see SECURITY.md) | ✅ |
 | | Decrypt with user or owner password | ✅ |
 | | Digital signatures (PAdES), certificate encryption | ❌ |
 | **Extraction** | Text extraction (location-sorted and simple strategies, ToUnicode, encodings, Type3, `/ActualText`) | ✅ |
@@ -257,18 +256,16 @@ The library was tested on Linux with .NET 8 and, for .NET Framework, with Mono (
 
 * Every sample PDF passes `qpdf --check` with no warnings and renders correctly with Poppler.
 * All QR, Code 128 and EAN-13 barcodes decode back to their input with zxing-cpp.
-* The reader opens files produced by LibreOffice, pdfLaTeX, Matplotlib and ReportLab. It also opens qpdf-rewritten files: linearized, object streams, QDF, RC4-40, AES-128 and AES-256 encrypted, and a file with a corrupted xref.
+* The reader opens files produced by LibreOffice, pdfLaTeX, Matplotlib and ReportLab. It also opens qpdf-rewritten files: linearized, object streams, QDF, AES-256 encrypted, and a file with a corrupted xref.
 * Encrypted output opens in qpdf with both the user and the owner password.
 
-## Legacy encryption (RC4, AES-128)
+## Legacy encryption (RC4, AES-128) is not supported
 
-Encrypt new documents with `EncryptionConstants.ENCRYPTION_AES_256`. Older PDFs encrypted with RC4 or AES-128 (security handler revisions 2–4) need MD5 and RC4, which ISO 32000 prescribes for them. Both are broken algorithms, so they live in a separate DLL, `AIAPdfEngine.LegacyEncryption`. Reference it and enable it once at start-up only if your application must open or write such files:
+Encrypt documents with `EncryptionConstants.ENCRYPTION_AES_256`. RC4 and AES-128 (security handler revisions 2–4) need MD5 and RC4, which ISO 32000 prescribes for them. Both are broken algorithms (CWE-327), so AIAPdfEngine contains neither: opening or writing such a file throws `UnsupportedEncryptionException`. `PdfSecurityScanner` still checks these files without decrypting them.
 
 ```csharp
-AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Enable();
+new WriterProperties().SetStandardEncryption(userPwd, ownerPwd, EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_256);
 ```
-
-Without it, opening or writing such a file throws `UnsupportedEncryptionException`. `PdfSecurityScanner` still checks these files without decrypting them.
 
 ## Checking uploaded PDFs for dangerous features
 

@@ -24,8 +24,22 @@ void Test(string name, Action body)
 }
 void Assert(bool cond, string msg) { if (!cond) throw new Exception(msg); }
 
-// RC4 / AES-128 (MD5 key derivation) live in the optional AIAPdfEngine.LegacyEncryption add-on
-AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Enable();
+// The library ships without MD5/RC4. Test that legacy encryption (R2-R4) is refused by default, then register a
+// test-only MD5/RC4 implementation (TestLegacyAlgorithms below, never shipped) so the R2-R4 code paths stay covered.
+Test("Legacy encryption (RC4 / AES-128) is refused by default: the library ships no MD5/RC4", () =>
+{
+    Assert(!LegacyEncryption.IsEnabled, "no legacy algorithms may be registered by default");
+    bool threw = false;
+    try
+    {
+        var ms = new MemoryStream();
+        using var pdf = new PdfDocument(new PdfWriter(ms, new WriterProperties().SetStandardEncryption("u", "o", 0, EncryptionConstants.ENCRYPTION_AES_128)));
+        using var doc = new Document(pdf); doc.Add(new Paragraph("x"));
+    }
+    catch (UnsupportedEncryptionException ex) { threw = ex.Message.Contains("ENCRYPTION_AES_256"); }
+    Assert(threw, "AES-128 must throw UnsupportedEncryptionException pointing to AES-256");
+});
+LegacyEncryption.SetAlgorithms(new TestLegacyAlgorithms());
 
 byte[] Make(Action<Document> build, WriterProperties? props = null)
 {
@@ -1641,29 +1655,29 @@ Test("No System.Random / HttpClient in the library; file IDs and subset tags use
     Assert(a.Length == 16 && !a.SequenceEqual(b), "ids");
 });
 
-Test("Legacy encryption is off without the add-on: clear error, AES-256 still works, the scanner still inspects", () =>
+Test("Legacy encryption is off without registered algorithms: clear error, AES-256 still works, the scanner still inspects", () =>
 {
     var legacyJs = Make(d => { d.GetPdfDocument().SetOpenAction(AIAPdfEngine.Kernel.Pdf.Navigation.PdfAction.CreateJavaScript("app.alert(1)")); d.Add(new Paragraph("x")); },
         new WriterProperties().SetStandardEncryption(null, "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.STANDARD_ENCRYPTION_128));
     var legacyUser = Make(d => d.Add(new Paragraph("x")),
         new WriterProperties().SetStandardEncryption("1234", "owner", EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_128));
-    AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Disable();
+    LegacyEncryption.SetAlgorithms(null);
     try
     {
         bool threw = false;
         try { Make(d => d.Add(new Paragraph("x")), new WriterProperties().SetStandardEncryption("u", "o", 0, EncryptionConstants.STANDARD_ENCRYPTION_128)); }
         catch (UnsupportedEncryptionException) { threw = true; }
-        Assert(threw, "writing RC4 without the add-on");
+        Assert(threw, "writing RC4 without MD5/RC4");
         threw = false;
         try { Text(legacyJs); } catch (UnsupportedEncryptionException) { threw = true; }
-        Assert(threw, "reading RC4 without the add-on");
+        Assert(threw, "reading RC4 without MD5/RC4");
         var aes = Make(d => d.Add(new Paragraph("secret")), new WriterProperties().SetStandardEncryption("u", "o", 0, EncryptionConstants.ENCRYPTION_AES_256));
-        Assert(Text(aes, "u").Contains("secret"), "AES-256 without the add-on");
+        Assert(Text(aes, "u").Contains("secret"), "AES-256 without MD5/RC4");
         Assert(PdfSecurityScanner.FindDangerousFeatures(legacyJs).SequenceEqual(new[] { "OpenAction executes JavaScript" }), "scan of RC4 file without decryption");
         Assert(PdfSecurityScanner.FindDangerousFeatures(legacyUser).Count == 0, "user-password AES-128 file");
     }
-    finally { AIAPdfEngine.LegacyEncryption.LegacyEncryptionSupport.Enable(); }
-    Assert(Text(legacyJs).Contains("x"), "readable again with the add-on");
+    finally { LegacyEncryption.SetAlgorithms(new TestLegacyAlgorithms()); }
+    Assert(Text(legacyJs).Contains("x"), "readable again with MD5/RC4 registered");
 });
 
 Test("Core DLL references no MD5, HttpClient, WebClient, System.Random or Process (static-analysis rules)", () =>
@@ -1749,4 +1763,20 @@ sealed class GraphicsCollector : ITextExtractionStrategy, IGraphicsListener
     public string GetResultantText() => "";
     public void PathPainted(PathRenderInfo info) => Paths.Add(info);
     public void ImageRendered(ImageRenderInfo info) => Images.Add(info);
+}
+
+/// <summary>Test-only MD5/RC4 for the legacy security handler code paths. Not part of the library.</summary>
+sealed class TestLegacyAlgorithms : ILegacyEncryptionAlgorithms
+{
+    public byte[] Md5(byte[] data) { using var md5 = System.Security.Cryptography.MD5.Create(); return md5.ComputeHash(data); }
+    public byte[] Rc4(byte[] key, byte[] data)
+    {
+        var s = new byte[256];
+        for (int i = 0; i < 256; i++) s[i] = (byte)i;
+        for (int i = 0, j = 0; i < 256; i++) { j = (j + s[i] + key[i % key.Length]) & 255; (s[i], s[j]) = (s[j], s[i]); }
+        var r = new byte[data.Length];
+        for (int n = 0, i = 0, j = 0; n < data.Length; n++)
+        { i = (i + 1) & 255; j = (j + s[i]) & 255; (s[i], s[j]) = (s[j], s[i]); r[n] = (byte)(data[n] ^ s[(s[i] + s[j]) & 255]); }
+        return r;
+    }
 }

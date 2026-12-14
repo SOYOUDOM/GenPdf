@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AIAPdfEngine\AIAPdfEngine.csproj" />
-    <ProjectReference Include="..\..\src\AIAPdfEngine.LegacyEncryption\AIAPdfEngine.LegacyEncryption.csproj" />
   </ItemGroup>
 
   <ItemGroup>

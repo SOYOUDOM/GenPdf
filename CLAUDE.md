@@ -16,9 +16,10 @@ It is used for insurance documents (policy statements, COI tables, invoices) in 
 - **Security scan (Veracode) rules**: no `HttpClient`/`WebClient`/`System.Random`/`Process` in the library. HTML resources
   go through `IResourceRetriever` (`Html/ResourceRetriever.cs`; default `LocalResourceRetriever` = base folder only, fixed at
   construction so `<base href>` cannot widen it; it opens only paths found by listing the allowed folders, never a path
-  built from the URL). **No MD5/RC4/SHA-1 in the core DLL**: the legacy security handler (R2–R4: RC4, AES-128) calls
-  `Kernel/Crypto/LegacyEncryption` (`ILegacyEncryptionAlgorithms`), implemented by the separate assembly
-  `src/AIAPdfEngine.LegacyEncryption` (`LegacyEncryptionSupport.Enable()`; tests enable it). A test checks the core DLL's
+  built from the URL). **No MD5/RC4/SHA-1 anywhere in the shipped code** (Veracode CWE-327): the legacy security handler (R2–R4: RC4,
+  AES-128) calls `Kernel/Crypto/LegacyEncryption` (`ILegacyEncryptionAlgorithms`), which has no implementation, so such
+  files throw `UnsupportedEncryptionException`; the old add-on assembly was deleted on purpose – do not bring it back.
+  Only the tests register a test-only MD5/RC4 (`TestLegacyAlgorithms`) to keep those code paths covered. A test checks the core DLL's
   type references for banned APIs. Random values (file IDs, subset tags) = `NetCompat.RandomBytes`. See SECURITY.md.
 - **Fix behaviour, never a template** (user's standing rule): every HTML/CSS fix must implement what the HTML5/CSS specs
   and real engines do – iText 7 pdfHTML for the default mode, Chrome for Chrome mode – for any document. Never special-case
@@ -52,7 +53,7 @@ no test framework package. Add new tests there.
 | `Kernel/Canvas` | `PdfCanvas` (all graphics/text operators), `PdfFormXObject`, `PdfImageXObject`, `PdfExtGState`, `PdfShading` |
 | `Kernel/Font` | Standard-14 metrics, `PdfType1Font`, `PdfType0Font` (Identity-H, subsetting, ToUnicode, shaped output), `TrueTypeFont` (sfnt parser + glyf subsetter), `PdfFontFactory` |
 | `Kernel/Font/Shaping` | OpenType engine: `OpenTypeTables.cs` (GSUB/GPOS/GDEF parse), `LayoutEngine.cs` (`LookupApplier`: HarfBuzz-compatible lookup application), `KhmerShaper.cs` (+ `TextShaper` entry point) |
-| `Kernel/Crypto` | Standard security handler: AES-256 (R6); RC4-128 / AES-128 (R2–R4) only with the LegacyEncryption add-on |
+| `Kernel/Crypto` | Standard security handler: AES-256 (R6); RC4 / AES-128 (R2–R4) are refused (no MD5/RC4 in the library) |
 | `Kernel/Parser` | Text extraction (`PdfCanvasProcessor`, Location/Simple strategies, ToUnicode, Type3, `/ActualText`); a strategy that also implements `IGraphicsListener` gets painted paths and images |
 | `Kernel/Utils` | `PdfMerger`, `PdfSecurityScanner.FindDangerousFeatures` (catalog /OpenAction JavaScript/Launch, unreadable files; user-password files pass) |
 | `Kernel/Exceptions` | `PdfException`, `BadPasswordException` (iText namespace) |
