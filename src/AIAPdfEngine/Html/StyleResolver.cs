@@ -13,7 +13,7 @@ public sealed class ComputedStyle
 
     private static readonly HashSet<string> InheritedProps = new()
     {
-        "color", "font-family", "font-size", "font-style", "font-weight", "font-variant", "line-height", "letter-spacing", "word-spacing",
+        "color", "font-family", "font-size", "font-style", "font-weight", "font-variant", "font-synthesis", "font-synthesis-weight", "line-height", "letter-spacing", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "list-style-type", "list-style-position", "visibility", "direction",
         "border-collapse", "border-spacing", "caption-side", "text-decoration-color", "orphans", "widows", "quotes"
     };

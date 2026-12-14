@@ -27,6 +27,9 @@ namespace AIAPdfEngine.Layout.Properties
         BORDER_COLLAPSE, HORIZONTAL_BORDER_SPACING, VERTICAL_BORDER_SPACING, ORPHANS_CONTROL, WIDOWS_CONTROL,
         /// <summary>Space before / after a <see cref="Element.Text"/> on its line (the start / end margin + border + padding of an inline box, e.g. an HTML span).</summary>
         INLINE_START_SPACING, INLINE_END_SPACING,
+        /// <summary>The text asks for a bold weight: every part of it drawn in a font without a bold weight (also a fallback
+        /// font, e.g. the Khmer font next to bold Latin text) is emboldened like browsers do (CSS font-synthesis-weight: auto).</summary>
+        FONT_SYNTHESIS_BOLD,
         /// <summary>A <see cref="BackgroundImage"/> drawn over the background colour of a block or cell.</summary>
         BACKGROUND_IMAGE,
         /// <summary>A <see cref="Properties.Transform"/> applied to the element's box (CSS <c>transform</c>).</summary>
@@ -125,7 +128,7 @@ namespace AIAPdfEngine.Layout.Properties
             Property.CHARACTER_SPACING, Property.WORD_SPACING, Property.BOLD_SIMULATION, Property.ITALIC_SIMULATION,
             Property.UNDERLINE, Property.LINE_THROUGH, Property.HORIZONTAL_SCALING, Property.TEXT_RENDERING_MODE,
             Property.STROKE_COLOR, Property.STROKE_WIDTH, Property.BASE_DIRECTION, Property.FONT_FALLBACK,
-            Property.ORPHANS_CONTROL, Property.WIDOWS_CONTROL
+            Property.ORPHANS_CONTROL, Property.WIDOWS_CONTROL, Property.FONT_SYNTHESIS_BOLD
         };
         public static bool IsInherited(Property p) => Inherited.Contains(p);
     }

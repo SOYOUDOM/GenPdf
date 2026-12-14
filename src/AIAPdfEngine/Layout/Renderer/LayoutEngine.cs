@@ -471,6 +471,8 @@ internal static partial class LayoutEngine
         public float Size, CharSpacing, WordSpacing, Rise, HScale = 100, Opacity = 1;
         public Color Color = ColorConstants.BLACK;
         public bool BoldSim, ItalicSim;
+        /// <summary>Bold was asked for: a part drawn in a font without a bold weight is emboldened (<see cref="Property.FONT_SYNTHESIS_BOLD"/>).</summary>
+        public bool SynthBold;
         public List<Underline>? Underlines;
         public Background? Bg;
         public PdfAction? Action;
@@ -554,6 +556,8 @@ internal static partial class LayoutEngine
     {
         var r = new Run { Text = text };
         r.Font = ResolveFont(c, out r.BoldSim, out r.ItalicSim);
+        r.SynthBold = c.B(Property.FONT_SYNTHESIS_BOLD);
+        if (r.SynthBold && !r.Font.IsBold()) r.BoldSim = true;
         r.Size = c.F(Property.FONT_SIZE, 12);
         r.Color = c.Get(Property.FONT_COLOR) as Color ?? ColorConstants.BLACK;
         r.Opacity = c.F(Property.FONT_OPACITY, 1) * c.OwnF(Property.OPACITY, 1);
@@ -615,6 +619,7 @@ internal static partial class LayoutEngine
         n.Text = text;
         if (font != r.Font) n.Primary = r.Primary ?? r.Font;
         n.Font = font;
+        if (n.SynthBold) n.BoldSim = !font.IsBold();
         return n;
     }
 

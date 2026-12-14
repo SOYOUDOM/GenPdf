@@ -154,7 +154,7 @@ no test framework package. Add new tests there.
   pdfHTML 5 for apps migrating from it (reference: a COI rendered by pdfHTML 5.0.2 – all 134 baselines of page 1 within
   0.4pt). Differences to Chrome mode: screen media (`SetMediaType`), 36pt margins used as given (no px rounding), no
   shrink-to-fit, no px snapping/overflow, unknown tags (e.g. `<page>`) are unwrapped after styling (no box, inherited
-  properties still apply), no synthetic bold, line boxes per iText `LineHeightHelper` (`Leading.PdfHtml`: every text chunk –
+  properties still apply), line boxes per iText `LineHeightHelper` (`Leading.PdfHtml`: every text chunk –
   fallback fonts included – and the strut get line-height with symmetric unrounded half-leading; `normal` =
   max(1.15 × size, ascent + descent), Type1 = AFM metrics), a collapsed table's horizontal padding is taken off its width
   but not its position. iText runs its Khmer word breaker on visually reordered glyph text, so a few of its breaks fall
@@ -190,7 +190,11 @@ no test framework package. Add new tests there.
   bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per
   text line. iText code (AGPL) is only read for behaviour – never copy it. Without pdfCalligraph iText neither shapes
   nor word-breaks Khmer, so such a reference is exact for Latin pages only.
-  Both modes: `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
+  Both modes: bold text drawn in a font without a bold weight – the primary font or a fallback that draws some of its
+  characters (the Khmer font next to bold AIA Everest) – is emboldened like Chrome (`Property.FONT_SYNTHESIS_BOLD`, per
+  fallback segment: fill + stroke, advances unchanged; `font-synthesis(-weight): none` turns it off). pdfHTML leaves such
+  text regular; we embolden in the default mode too on purpose (user's request; positions stay identical to pdfHTML).
+  `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
   `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
   clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless
   `box-sizing: border-box`. `@font-face` takes TTF/OTF/WOFF/WOFF2 (`Kernel/Font/Woff.cs` → sfnt, glyf/loca/hmtx transforms;

@@ -1018,6 +1018,22 @@ internal sealed partial class HtmlBuilder
         return result;
     }
 
+    /// <summary>True when the style selects a bold weight (600 or more), the way <see cref="FontFor"/> decides it.</summary>
+    private bool WantsBold(ComputedStyle st)
+    {
+        if (!st.IsBold) return false;
+        return !(_props.PdfHtml && (st.Get("font-weight") ?? "").Trim().ToLowerInvariant() is "bolder" or "lighter");
+    }
+
+    /// <summary>CSS font-synthesis-weight (initial auto); the font-synthesis shorthand without "weight" turns it off.</summary>
+    private static bool SynthesizesWeight(ComputedStyle st)
+    {
+        var w = (st.Get("font-synthesis-weight") ?? "").Trim().ToLowerInvariant();
+        if (w == "none") return false;
+        var fs = (st.Get("font-synthesis") ?? "").Trim().ToLowerInvariant();
+        return fs.Length == 0 || fs is "initial" or "inherit" or "unset" || fs.Split(' ').Contains("weight");
+    }
+
     /// <summary>The numeric CSS font weight (normal 400, bold 700, 100–900), as pdfHTML passes it to font selection.</summary>
     private static int CssWeight(ComputedStyle st, bool bold)
     {
@@ -1387,7 +1403,12 @@ internal sealed partial class HtmlBuilder
         // CSS: every inline box is as tall as its own line-height (inherited, so it differs from the block's only
         // when an inline element sets one)
         if (LeadingOf(st) is { } runLeading) run.SetProperty(Property.LEADING, runLeading);
-        if (simBold) run.SetBold();
+        // CSS font-synthesis (Chrome; checked with Chrome 158): bold text whose font - the primary one or a fallback that
+        // draws some of its characters, e.g. the Khmer font next to bold Latin text - has no bold weight is emboldened
+        // without changing glyph advances. pdfHTML leaves such text regular; AIAPdfEngine emboldens in both modes
+        // (positions stay the same as pdfHTML's) unless the document sets font-synthesis(-weight): none.
+        if (WantsBold(st) && SynthesizesWeight(st)) run.SetProperty(Property.FONT_SYNTHESIS_BOLD, true);
+        else if (simBold && font is PdfType1Font) run.SetBold();
         if (simItalic) run.SetItalic();
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;
         var color = st.Color("color", out var alpha) ?? ColorConstants.BLACK;
