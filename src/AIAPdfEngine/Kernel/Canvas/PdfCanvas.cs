@@ -236,6 +236,18 @@ public class PdfCanvas
         return Op(Encode(text) + " Tj");
     }
 
+    /// <summary>Shows text without its own /ActualText span (shaped glyphs only) – for extra ink inside a span that
+    /// already gives the text, e.g. the offset copies of synthetic bold.</summary>
+    internal PdfCanvas ShowTextGlyphsOnly(string text)
+    {
+        if (_font is PdfType0Font t0 && Font.Shaping.TextShaper.NeedsShaping(text)) return Op(t0.ShapedOperators(text, _fontSize, _rise, actualText: false));
+        return Op(Encode(text) + " Tj");
+    }
+
+    /// <summary>Starts a span whose replacement text is empty: what is drawn inside is ink only, text extraction
+    /// returns nothing for it (ISO 32000-1 14.9.4).</summary>
+    internal PdfCanvas BeginInkOnlySpan() => Op("/Span <</ActualText ()>> BDC");
+
     public PdfCanvas NewlineShowText(string text)
     {
         if (_font is PdfType0Font && Font.Shaping.TextShaper.NeedsShaping(text)) { Op("T*"); return ShowText(text); }

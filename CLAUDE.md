@@ -190,13 +190,16 @@ no test framework package. Add new tests there.
   bouncy-castle-adapter 8.0.2 + slf4j-nop; `DefaultFontProvider` + `addDirectory(fonts)`) and compare baselines per
   text line. iText code (AGPL) is only read for behaviour – never copy it. Without pdfCalligraph iText neither shapes
   nor word-breaks Khmer, so such a reference is exact for Latin pages only.
-  Synthetic bold: **Chrome mode only** – bold text drawn in a font without a bold weight (the primary font or a fallback
-  that draws some of its characters, e.g. the Khmer font next to bold AIA Everest) is emboldened like Chrome
-  (`Property.FONT_SYNTHESIS_BOLD`, per fallback segment: fill + stroke, advances unchanged; `font-synthesis(-weight): none`
-  turns it off). The default (pdfHTML) mode never emboldens, like iText 7: such text stays regular (e.g. Khmer MEF1/MEF2,
-  which have no bold file). Lesson: emboldening in the default mode once made the FLX Khmer letters look far heavier than
-  production although every position matched – appearance must follow the reference engine too, not only positions.
-  `tools/PdfCompare` therefore also compares how text is drawn (stroked characters, font faces per page).
+  Synthetic bold (both modes, like the browser – the user wants Chrome's bold, not iText's regular text): bold text in a
+  font without a bold weight (the primary font or a fallback that draws some of its characters, e.g. Khmer MEF1/MEF2 or
+  Khmer OS Muol Light next to bold AIA Everest) is emboldened (`Property.FONT_SYNTHESIS_BOLD`, per fallback segment,
+  advances unchanged; `font-synthesis(-weight): none` turns it off). Drawn like Chrome's printed PDFs: the outline grows
+  1/64 em per side (`LayoutEngine.SyntheticBoldOutset`; Chrome = 1/32 em total, measured on 12/20/32px Khmer – ink
+  within 1% at 96 and 300 dpi): text + 8 offset copies go into the clip (Tr 7, copies in an empty-ActualText span so text
+  is extracted once) and the union is filled once. **Never a stroke**: viewers draw thin strokes at least 1 device pixel
+  wide (Acrobat "enhance thin lines"), so a stroked fake bold looked far heavier on screen than Chrome although it matched
+  at 300 dpi. Lesson: check appearance at screen resolution too, not only positions; `tools/PdfCompare` reports stroked
+  text ('Text weight') and font faces per page.
   `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
   `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
   clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless

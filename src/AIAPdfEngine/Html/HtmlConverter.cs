@@ -1403,12 +1403,11 @@ internal sealed partial class HtmlBuilder
         // CSS: every inline box is as tall as its own line-height (inherited, so it differs from the block's only
         // when an inline element sets one)
         if (LeadingOf(st) is { } runLeading) run.SetProperty(Property.LEADING, runLeading);
-        // CSS font-synthesis, Chrome mode only (checked with Chrome 158): bold text whose font - the primary one or a
-        // fallback that draws some of its characters, e.g. the Khmer font next to bold Latin text - has no bold weight is
-        // emboldened without changing glyph advances, unless the document sets font-synthesis(-weight): none.
-        // pdfHTML (the default mode) never emboldens: such text stays regular, exactly like iText 7 production output
-        // (a stroked "fake bold" there looked far heavier than iText's text - user feedback on the FLX Khmer letters).
-        if (!_props.PdfHtml && WantsBold(st) && SynthesizesWeight(st)) run.SetProperty(Property.FONT_SYNTHESIS_BOLD, true);
+        // CSS font-synthesis (browser behaviour, checked with Chrome 158), both modes: bold text whose font - the primary one
+        // or a fallback that draws some of its characters, e.g. the Khmer font next to bold Latin text - has no bold weight
+        // is emboldened without changing glyph advances, unless the document sets font-synthesis(-weight): none. pdfHTML
+        // leaves such text regular; the user wants the browser's bold here (positions stay identical to pdfHTML's).
+        if (WantsBold(st) && SynthesizesWeight(st)) run.SetProperty(Property.FONT_SYNTHESIS_BOLD, true);
         else if (simBold && font is PdfType1Font) run.SetBold();
         if (simItalic) run.SetItalic();
         float opacity = float.TryParse(st.Get("opacity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var o) ? o : 1;

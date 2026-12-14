@@ -68,7 +68,7 @@ static class Measure
         foreach (var c in col.Chunks)
         {
             int n = c.Text.Count(ch => !char.IsWhiteSpace(ch));
-            if (n == 0 || c.RenderMode is 3 or 7) continue;
+            if (n == 0 || c.RenderMode == 3) continue;   // 7 = clip: synthetic bold fills the clipped glyphs, so it is visible
             string f = FontName(c.FontName);
             int latin = c.Text.Count(ch => !char.IsWhiteSpace(ch) && !IsKhmer(ch));
             if (latin > 0) d.CharsPerFont[f] = d.CharsPerFont.GetValueOrDefault(f) + latin;

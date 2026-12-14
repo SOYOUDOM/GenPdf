@@ -95,7 +95,7 @@ files that implement it. Treat them as a starting point – the real root cause 
 | Several pieces on the same row move sideways by different amounts | table column widths | `Layout/Renderer/ITextTableWidths.cs`, `Html/HtmlConverter.cs` (colspan, widths) |
 | One line is wider/narrower | glyph widths: font face or size, spacing, justification | `Html/FontProvider.cs`, `Layout/Renderer/LayoutEngine.cs` |
 | One line has the same width but starts elsewhere | alignment, indent, padding, container width | `Layout/Renderer/LayoutEngine.cs`, `Html/HtmlConverter.cs` |
-| `Text weight`: characters drawn with an outline stroke on one side only | synthetic (fake) bold – iText7 never draws it; AIAPdfEngine only in Chrome mode | `Html/HtmlConverter.cs` (`AddRun`, `FONT_SYNTHESIS_BOLD`), `Layout/Renderer/LayoutEngine.cs` (`Run.BoldSim`) |
+| `Text weight`: characters drawn with an outline stroke on one side only | a stroked fake bold – iText7 never draws one, AIAPdfEngine fills an emboldened outline instead (never a stroke) | `Html/HtmlConverter.cs` (`AddRun`, `FONT_SYNTHESIS_BOLD`), `Layout/Renderer/LayoutEngine.cs` (`Run.BoldSim`) |
 | `Font faces`: a face used on one side only, or its share of the page changed | font face selection (family, weight, fallback for digits/punctuation inside Khmer text) | `Html/FontProvider.cs` (`Find`, `ITextScore`), the letter's font folder |
 | A line uses another font than iText7 | font face selection (family, weight, fallback order) | `Html/FontProvider.cs` (`Find`, `ITextScore`), the letter's font folder |
 | The same text is split into lines differently | line breaking or available width | `Layout/KhmerWordBreaker.cs`, `Layout/Renderer/LayoutEngine.cs` (`BreakLines`) |

@@ -236,7 +236,7 @@ public class PdfType0Font : PdfFont
     /// Content-stream operators that draw shaped text: TJ with glyph positioning, Ts for vertical mark offsets,
     /// wrapped in an /ActualText span so copy/paste and search return the original Unicode text.
     /// </summary>
-    internal string ShapedOperators(string text, float fontSize, float baseRise)
+    internal string ShapedOperators(string text, float fontSize, float baseRise, bool actualText = true)
     {
         var glyphs = Shape(text);
         double scale = 1000.0 / _ttf.UnitsPerEm;
@@ -245,9 +245,13 @@ public class PdfType0Font : PdfFont
                 if (!_used.TryGetValue(g.Gid, out var src) || (src.Length == 0 && g.Source.Length > 0)) _used[g.Gid] = g.Source;
 
         var sb = new StringBuilder();
-        sb.Append("/Span <</ActualText <FEFF");
-        foreach (var b in Encoding.BigEndianUnicode.GetBytes(text)) sb.Append(b.ToString("X2"));
-        sb.Append(">>> BDC\n[");
+        if (actualText)
+        {
+            sb.Append("/Span <</ActualText <FEFF");
+            foreach (var b in Encoding.BigEndianUnicode.GetBytes(text)) sb.Append(b.ToString("X2"));
+            sb.Append(">>> BDC\n");
+        }
+        sb.Append('[');
         double pen = 0, cur = 0;
         int curY = 0;
         bool inHex = false;
@@ -276,7 +280,7 @@ public class PdfType0Font : PdfFont
         if (Math.Abs(final) > 0.05) sb.Append(' ').Append(PdfNumber.Format(-final));
         sb.Append("] TJ\n");
         if (curY != 0) sb.Append(PdfNumber.Format(baseRise)).Append(" Ts\n");
-        sb.Append("EMC");
+        if (actualText) sb.Append("EMC");
         return sb.ToString();
     }
 

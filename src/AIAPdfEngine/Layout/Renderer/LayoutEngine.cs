@@ -1114,7 +1114,28 @@ internal static partial class LayoutEngine
                 if (r.WordSpacing != 0 && r.Font is PdfType1Font) c.SetWordSpacing(r.WordSpacing);
                 if (Math.Abs(r.HScale - 100) > 0.01) c.SetHorizontalScaling(r.HScale);
                 if (r.Rise != 0) c.SetTextRise(r.Rise);
-                if (r.BoldSim)
+                float sk = r.ItalicSim ? 0.21f : 0;
+                bool synth = r.BoldSim && r.SynthBold && r.StrokeWidth == null;
+                if (synth)
+                {
+                    // CSS font-synthesis (browser fake bold): the glyph outline grows by half of Skia's embolden amount on
+                    // every side. The text and 8 offset copies are added to the clipping path (Tr 7: the union of all glyph
+                    // shapes) and that union is filled once - one filled outline with one anti-aliased edge, like Chrome's
+                    // emboldened glyphs. Not a stroke: viewers draw thin strokes at least one device pixel wide ("enhance thin
+                    // lines"), which made stroked fake bold look far heavier on screen. The copies sit in an ActualText span
+                    // with empty text, so the text is extracted once.
+                    float e = SyntheticBoldOutset(r.Size);
+                    c.SetTextRenderingMode(TextRenderingMode.CLIP);
+                    c.BeginInkOnlySpan();
+                    for (int k = 0; k < 8; k++)
+                    {
+                        double a = k * Math.PI / 4;
+                        c.SetTextMatrix(1, 0, sk, 1, s.X + (float)(e * Math.Cos(a)), baseline + (float)(e * Math.Sin(a)));
+                        c.ShowTextGlyphsOnly(s.Text);
+                    }
+                    c.EndMarkedContent();
+                }
+                else if (r.BoldSim)
                 {
                     c.SetTextRenderingMode(TextRenderingMode.FILL_STROKE).SetStrokeColor(r.StrokeColor ?? r.Color).SetLineWidth(r.StrokeWidth ?? r.Size / 30f);
                 }
@@ -1124,9 +1145,13 @@ internal static partial class LayoutEngine
                     if (r.StrokeColor != null) c.SetStrokeColor(r.StrokeColor);
                     if (r.StrokeWidth.HasValue) c.SetLineWidth(r.StrokeWidth.Value);
                 }
-                if (r.ItalicSim) c.SetTextMatrix(1, 0, 0.21, 1, s.X, baseline); else c.SetTextMatrix(s.X, baseline);
+                c.SetTextMatrix(1, 0, sk, 1, s.X, baseline);
                 c.ShowText(s.Text);
-                c.EndText().RestoreState();
+                c.EndText();
+                // the clip is the emboldened glyph union: fill a box that surely covers it (Khmer stacks reach far
+                // above the ascent and below the descent)
+                if (synth) c.Rectangle(s.X - r.Size, baseline + r.Rise - 2 * r.Size, s.Width + 2 * r.Size, 4 * r.Size).Fill();
+                c.RestoreState();
             }
             if (r.Underlines != null)
                 foreach (var u in r.Underlines)
@@ -1139,6 +1164,11 @@ internal static partial class LayoutEngine
             if (r.Destination != null) ctx.AddDestination(r.Destination, s.X, baseline + asc);
         }
     }
+
+    /// <summary>How far synthetic bold grows a glyph outline on each side, in points. Chrome's printed PDFs embolden the
+    /// outline by 1/32 em in total (Skia's fake-bold ratio for large sizes - the PDF glyphs are built at the em size), so
+    /// 1/64 em on each side, whatever the text size (measured: ink of bold/regular Khmer at 12, 20 and 32px).</summary>
+    internal static float SyntheticBoldOutset(float sizePt) => sizePt / 64f;
 
     /// <summary>Width of the paragraph's text without wrapping (longest hard line).</summary>
     internal static float UnwrappedWidth(Paragraph p, Ctx c) => TextWidths(p, c).max;

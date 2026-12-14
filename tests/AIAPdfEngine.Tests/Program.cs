@@ -1049,7 +1049,7 @@ Test("HTML pdfHTML: underline / line-through / overline at -1/10, +1/4, +9/10 of
         Assert(ys.Any(v => Math.Abs(h - v - y) < 0.02f), $"decoration line at {y} missing: " + string.Join(",", ys));
 });
 
-Test("HTML: bold text in a font without a bold face – also a fallback font (Khmer next to bold Latin) – is emboldened in Chrome mode only (pdfHTML/iText 7 never), advances unchanged", () =>
+Test("HTML: bold text in a font without a bold face – also a fallback font (Khmer next to bold Latin) – is emboldened like Chrome in both modes (filled outline, no stroke), advances unchanged, text extracted once", () =>
 {
     var khmer = FindUp(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts", "KhmerOSmuollight.ttf"));
     const string latin = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", latinBold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
@@ -1067,11 +1067,13 @@ Test("HTML: bold text in a font without a bold face – also a fallback font (Kh
             AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body style=\"margin:0\"><p style=\"font-family:'DejaVu Sans';" + style + "\">AIA \u1780\u17B6\u179A\u1796\u17B6\u179A<span style=\"font-weight:normal\">|</span></p></body>", ms, props);
             using var d = new PdfDocument(new PdfReader(ms.ToArray()));
             var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
-            return (System.Text.RegularExpressions.Regex.Matches(ops, @"\b2 Tr").Count, 0);
+            // fake bold = glyphs added to the clip (7 Tr) and filled once; never a stroke (viewers widen thin strokes)
+            Assert(!System.Text.RegularExpressions.Regex.IsMatch(ops, @"\b[12] Tr"), "no stroked text");
+            Assert(PdfTextExtractor.GetTextFromPage(d.GetPage(1)).Replace("\n", "").Contains("AIA \u1780\u17B6\u179A\u1796\u17B6\u179A|"), "text extracted once");
+            return (System.Text.RegularExpressions.Regex.Matches(ops, @"\b7 Tr").Count, 0);
         }
         string mode = chrome ? "chrome" : "pdfHTML";
-        // iText 7 pdfHTML (the default mode) never draws synthetic bold: no stroked text at all, like production output
-        Assert(Render("font-weight:bold").stroked == (chrome ? 1 : 0), chrome ? "chrome: only the Khmer part (font without bold) is emboldened" : "pdfHTML: no synthetic bold (like iText 7)");
+        Assert(Render("font-weight:bold").stroked == 1, $"{mode}: only the Khmer part (font without bold) is emboldened");
         Assert(Render("font-weight:normal").stroked == 0, $"{mode}: normal weight");
         Assert(Render("font-weight:bold;font-synthesis:none").stroked == 0, $"{mode}: font-synthesis: none");
         Assert(Render("font-weight:bold;font-synthesis-weight:none").stroked == 0, $"{mode}: font-synthesis-weight: none");
