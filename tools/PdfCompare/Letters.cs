@@ -57,6 +57,7 @@ static class Letters
             "|---|---|---|---|---|---|"
         };
         var notCompared = new List<string>();
+        var details = new List<string>();
         int count = 0, missing = 0, mismatches = 0;
         foreach (var letterDir in LetterDirs(lettersDir))
         {
@@ -86,10 +87,18 @@ static class Letters
                 ExtractPages(Path.Combine(letterDir, "iText7", m.file), m.pages, refPdf);
                 var report = Path.Combine(letterOut, $"{letter}_{stem}_comparison.pdf");
                 style.Source = $"iText7: {m.file}, page {m.pages} | fonts: {map.Fonts}";
-                var pages = Report.Write(newPdf, refPdf, report, $"{letter} | {template}", style);
+                var found = new List<string>();
+                var pages = Report.Write(newPdf, refPdf, report, $"{letter} | {template}", style, found);
                 var res = string.Join(" ", pages.Select((w, k) => $"p{k + 1}:{"GAR"[w]}"));
                 var lang = LanguageCheck(newPdf, refPdf);
-                if (lang != null) { mismatches++; res += " LANGUAGE: " + lang; }
+                if (lang != null) { mismatches++; res += " LANGUAGE: " + lang; found.Insert(0, "- [R] LANGUAGE: " + lang); }
+                if (found.Count > 0)
+                {
+                    details.Add("");
+                    details.Add($"### {letter} / {template} ({res})");
+                    details.Add($"iText7: {m.file}, page {m.pages}. Report: {letter}/{Path.GetFileName(report)}");
+                    details.AddRange(found);
+                }
                 Console.WriteLine($"{letter,-24} {template,-22} {res}");
                 summary.Add($"| {letter} | {template} | {map.Fonts} | {m.file} ({m.pages}) | {res} | [{Path.GetFileName(report)}]({Link(letter, report)}) |");
             }
@@ -99,6 +108,11 @@ static class Letters
         }
         summary.Add("");
         summary.Add($"{count} templates converted, {count - missing} compared, {missing} without an iText7 file, {mismatches} language mismatches.");
+        summary.Add("");
+        summary.Add("## Details of every amber/red page");
+        summary.Add("Positions are PDF points from the top of the page; \"lower\" = AIAPdfEngine is lower than iText7.");
+        if (details.Count == 0) { summary.Add(""); summary.Add("Nothing to report – every page matches."); }
+        summary.AddRange(details);
         if (notCompared.Count > 0)
         {
             summary.Add("");

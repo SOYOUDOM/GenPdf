@@ -37,6 +37,8 @@ Letter-Comparison/                                  (repository root, git-ignore
 ```
 
 The console prints one line per template with the result of every page (`G` match, `A` review, `R` differs).
+`SUMMARY.md` ends with **"Details of every amber/red page"**: the same findings as the report panels, as text
+(what moved, where, by how many points, which lines or images are missing), so it can be pasted into a chat or ticket.
 A **language check** compares each page pair: if a Khmer page is paired with an English page (a wrong `compare.txt`
 line) the template is marked `LANGUAGE: ...` and the program exits with code 1. `SUMMARY.md` also lists the iText7 files
 that are not compared page by page (password copies, combined certificates whose pages are covered by the per-language

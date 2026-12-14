@@ -24,8 +24,9 @@ static class Report
     static readonly Color[] SevColor = { new DeviceRgb(46, 125, 50), new DeviceRgb(217, 139, 0), new DeviceRgb(198, 40, 40) };
     static readonly string[] Verdict = { "Matches the reference on this page.", "Small offsets to review.", "Differs from the reference – see the items in red." };
 
-    /// <summary>Writes the report and returns the worst severity of every page.</summary>
-    public static List<int> Write(string newPdf, string refPdf, string outPdf, string title, ReportStyle st)
+    /// <summary>Writes the report and returns the worst severity of every page. When <paramref name="details"/> is given,
+    /// the amber/red findings of every page are added to it as Markdown lines (same text as the findings panel).</summary>
+    public static List<int> Write(string newPdf, string refPdf, string outPdf, string title, ReportStyle st, List<string>? details = null)
     {
         using var newDoc = new PdfDocument(new PdfReader(newPdf));
         using var refDoc = new PdfDocument(new PdfReader(refPdf));
@@ -45,6 +46,19 @@ static class Report
             if (i == 1 && newDoc.GetNumberOfPages() != refDoc.GetNumberOfPages())
                 res.Findings.Insert(0, new(2, "Page count", $"The reference has {refDoc.GetNumberOfPages()} pages, AIAPdfEngine {newDoc.GetNumberOfPages()}."));
             worst.Add(res.Worst);
+            if (details != null && res.Worst > 0)
+            {
+                details.Add($"- **Page {i}** ({"GAR"[res.Worst]})");
+                string? head = null;
+                foreach (var f in res.Findings)
+                {
+                    if (!f.Sub) head = f.Title;
+                    if (f.Severity == 0) continue;
+                    var tag = f.Severity == 2 ? "R" : "A";
+                    var text = f.Text.Replace("\n", " ").Replace("|", "/").Trim();
+                    details.Add(f.Sub ? $"  - [{tag}] {head} – {f.Title}: {text}" : $"  - [{tag}] {f.Title}: {text}");
+                }
+            }
 
             var sheet = report.AddNewPage(new PageSize(PageSize.A3.GetHeight(), PageSize.A3.GetWidth()));
             float W = sheet.GetPageSize().GetWidth(), H = sheet.GetPageSize().GetHeight();
