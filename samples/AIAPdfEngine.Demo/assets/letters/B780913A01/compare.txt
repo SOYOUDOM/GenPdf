@@ -1,0 +1,3 @@
+# template | iText7 reference file (in iText7/) | pages (1-2, all, last)
+COI.html | iText7_B780913A01_LRICOI_20260901.pdf | 1
+COI_ADDR.html | - | -

@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="assets\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="assets" />
+    <None Include="assets\**\*" Exclude="assets\letters\**;assets\letters-comparison\**" CopyToOutputDirectory="PreserveNewest" LinkBase="assets" />
   </ItemGroup>
 
 </Project>

@@ -11,6 +11,8 @@ namespace PdfCompare;
 sealed class ReportStyle
 {
     public string NewLabel = "AIAPdfEngine new", RefLabel = "iText7 reference", KhmerNote = "";
+    /// <summary>Optional text shown at the start of the second header line (e.g. the reference file name).</summary>
+    public string Source = "";
     public string? KhmerFont;
 }
 
@@ -62,7 +64,7 @@ static class Report
             }
 
             TextAt($"{title} | Page {i} of {n}", bold, 22, White, 28, H - 22, W - 56);
-            TextAt("Difference from the reference | Red = confirmed (> 2 pt) | Amber = review (0.5–2 pt) | Green = match (up to 0.5 pt)", regular, 10, White, 28, H - 52, W - 56);
+            TextAt((st.Source.Length > 0 ? st.Source + " | " : "") + "Red = confirmed (> 2 pt) | Amber = review (0.5–2 pt) | Green = match (up to 0.5 pt)", regular, 10, White, 28, H - 52, W - 56);
 
             float boxW = 360, boxH = H - 140, top = H - 100;
             var sides = new[] { (doc: refDoc, data: b, marks: res.RefMarks, label: st.RefLabel), (doc: newDoc, data: a, marks: res.NewMarks, label: st.NewLabel) };

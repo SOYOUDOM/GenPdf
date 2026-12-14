@@ -1,0 +1,4 @@
+# template | iText7 reference file (in iText7/) | pages (1-2, all, last)
+COI_KH.html | iText7_W022322A05_CCOI_20261117.pdf | 1
+COI_EN.html | iText7_W022322A05_CCOI_20261117.pdf | 2
+COI_ADDR.html | iText7_W022322A05_COIADDR_20261117.pdf | last

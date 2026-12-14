@@ -3,6 +3,8 @@
 //
 //   dotnet run --project tools/PdfCompare -- new.pdf reference.pdf report.pdf [options]
 //   dotnet run --project tools/PdfCompare -- newFolder referenceFolder reportFolder [options]   (files paired by name)
+//   dotnet run --project tools/PdfCompare -- --letters lettersFolder fontsFolder outFolder [options]
+//        (converts every letter's Html/*.html and compares it with the iText7 pages listed in its compare.txt)
 //
 // Options: --title "COI_EN | Policy X"   --new-label "AIAPdfEngine new"   --ref-label "iText7 reference"
 //          --khmer-font Hanuman.ttf   (panel text keeps Khmer; otherwise Khmer is shown as [Khmer])
@@ -14,13 +16,9 @@ var pos = new List<string>();
 var opt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 for (int i = 0; i < args.Length; i++)
 {
-    if (args[i].StartsWith("--") && i + 1 < args.Length) opt[args[i].Substring(2)] = args[++i];
+    if (args[i] == "--letters") opt["letters"] = "1";
+    else if (args[i].StartsWith("--") && i + 1 < args.Length) opt[args[i].Substring(2)] = args[++i];
     else pos.Add(args[i]);
-}
-if (pos.Count != 3)
-{
-    Console.Error.WriteLine("usage: PdfCompare <new.pdf|folder> <reference.pdf|folder> <report.pdf|folder> [--title t] [--new-label l] [--ref-label l] [--khmer-font f.ttf] [--note text]");
-    return 2;
 }
 var style = new ReportStyle
 {
@@ -30,6 +28,13 @@ var style = new ReportStyle
     KhmerNote = opt.GetValueOrDefault("note", "")
 };
 Compare.PanelHasKhmer = style.KhmerFont != null;
+if (opt.ContainsKey("letters") && pos.Count == 3) return Letters.Run(pos[0], pos[1], pos[2], style);
+if (pos.Count != 3)
+{
+    Console.Error.WriteLine("usage: PdfCompare <new.pdf|folder> <reference.pdf|folder> <report.pdf|folder> [--title t] [--new-label l] [--ref-label l] [--khmer-font f.ttf] [--note text]");
+    Console.Error.WriteLine("       PdfCompare --letters <lettersFolder> <fontsFolder> <outFolder> [--khmer-font f.ttf]");
+    return 2;
+}
 
 var jobs = new List<(string newPdf, string refPdf, string outPdf, string title)>();
 if (Directory.Exists(pos[0]))

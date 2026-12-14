@@ -44,3 +44,13 @@ Not compared: glyph shapes (e.g. Khmer subscripts), colours, fonts. Look at the 
 `Compare.cs` pairs lines, rules and images and turns the differences into findings. `Report.cs` draws the sheet:
 the pages are placed with `PdfPage.CopyAsFormXObject` (vector, nothing is rasterized), the panel text with the
 layout `Canvas`.
+
+## Letters mode
+
+```bash
+dotnet run --project tools/PdfCompare -- --letters lettersFolder fontsFolder outFolder [--khmer-font f.ttf]
+```
+
+Converts every `<letter>/Html/*.html` with AIAPdfEngine and compares it with the iText7 pages named in
+`<letter>/compare.txt`. Report titles and file names carry the letter and the template name; `outFolder/SUMMARY.md`
+lists all results. The letters in `samples/AIAPdfEngine.Demo/assets/letters` are set up for it (see its README).
