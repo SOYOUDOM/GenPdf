@@ -140,8 +140,9 @@ no test framework package. Add new tests there.
   initial value (Chrome `-internal-center`), otherwise it inherits (e.g. `body { text-align: justify }`).
   Without `<!DOCTYPE html>` Chrome uses quirks mode (other table layout) – reference HTML for comparisons needs the doctype.
   Chrome specifics verified on the user's templates (Chrome mode only; tests "HTML (Chrome): ..."): `@page` padding moves the
-  content; the `@page` background image starts at the page box (inside the margins) and `cover`/`contain` refer to the
-  page-area width with zero height (cover = fit width, contain = nothing); a shorthand with one negative part is dropped
+  content; the `@page` background image's positioning area starts at the page margin edge (padding does not move it), is
+  the page-area width minus the `@page` padding wide and the root element's height tall (whole document; `RootHeight`),
+  and background-size/-position/-repeat apply to it like any CSS background (Chrome 158, test "@page background-size"); a shorthand with one negative part is dropped
   whole; a CSS length width is never capped at the container (it overflows); an absolutely positioned cell keeps its
   column slot without width (`Cell.NoWidth`; its text is laid out in the column, Chrome uses its own width – only
   visible with centred text); absolutely positioned boxes without a positioned ancestor are resolved on the measuring

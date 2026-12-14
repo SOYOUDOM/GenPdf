@@ -167,6 +167,19 @@ public static class HtmlConverter
         var doc = new Document(pdf, size) { SnapToCssPixels = !b.PdfHtml, CssOverflow = !b.PdfHtml, CloneSplitBoxes = b.PdfHtml };
         doc.SetMargins(b.MarginTop / scale, b.MarginRight / scale, b.MarginBottom / scale, b.MarginLeft / scale);
         if (b.FirstPageMargins is { } first) doc.FirstPageMargins = first.Select(m => m / scale).ToArray();
+        b.RootHeight = () =>
+        {
+            if (b.RootCssHeight is float css) return css;
+            // the flow height of the whole document: every full page area before the current page plus the used part of it
+            int n = doc.GetCurrentPageNumber();
+            float total = 0;
+            for (int i = 1; i <= n && i <= pdf.GetNumberOfPages(); i++)
+            {
+                var area = doc.GetPageEffectiveArea(new PageSize(pdf.GetPage(i).GetPageSize()));
+                total += i < n ? area.GetHeight() : area.GetTop() - doc.GetCurrentArea().GetTop();
+            }
+            return total;
+        };
         b.InstallPageDecorations(pdf);
         b.InstallPositioned(pdf, b.MarginLeft / scale, b.MarginBottom / scale, b.MarginRight / scale, b.MarginTop / scale, doc.FirstPageMargins);
         if (scale < 1) InstallShrink(pdf, real, scale);
@@ -780,7 +793,6 @@ internal sealed partial class HtmlBuilder
         public Color? Color;
         public ImageData? Image;
         public BackgroundImage? Css;
-        public string Size = "", Repeat = "";
     }
 
     private PageBackground? PageBackgroundOf(List<CssDeclaration> decls)
@@ -791,9 +803,7 @@ internal sealed partial class HtmlBuilder
         if (st.Get("background-color") is { } cv && CssValues.ParseColor(cv, out var alpha) is { } color && alpha > 0) bg.Color = color;
         if (st.Get("background-image") is { } iv && PageBackgroundUrl(iv) is { Length: > 0 } url && Fetch(url) is { } data && ImageDataFactory.IsSupportedType(data))
             try { bg.Image = ImageDataFactory.Create(data); } catch { bg.Image = null; }
-        if (bg.Image != null && _props.PdfHtml) bg.Css = BackgroundImageOf(st, PageSize.GetWidth());
-        bg.Size = (st.Get("background-size") ?? "").Trim().ToLowerInvariant();
-        bg.Repeat = (st.Get("background-repeat") ?? "").Trim().ToLowerInvariant();
+        if (bg.Image != null) bg.Css = BackgroundImageOf(st, PageSize.GetWidth());
         return bg.Color == null && bg.Image == null ? null : bg;
     }
 
@@ -803,6 +813,11 @@ internal sealed partial class HtmlBuilder
     /// page (background-size lengths/percentages/cover/contain, -position, -repeat; verified with pdfHTML 5.0.2); page 1
     /// takes <c>@page :first</c> into account. Chrome: see the specifics below.
     /// </summary>
+    /// <summary>Height of the root element in layout units once the document is laid out (Chrome @page backgrounds).</summary>
+    internal Func<float>? RootHeight;
+    /// <summary>The CSS height of the html element when it has one (points).</summary>
+    internal float? RootCssHeight;
+
     private void InstallPageBackground(PdfDocument pdf)
     {
         var others = PageBackgroundOf(PageDeclarations(first: false));
@@ -818,36 +833,20 @@ internal sealed partial class HtmlBuilder
             canvas.SaveState();
             if (bg.Color != null)
                 canvas.SetFillColor(bg.Color).Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Fill();
-            if (bg.Css != null)
+            if (bg.Css != null && PdfHtml)
                 bg.Css.Draw(canvas, box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight(), box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight());
-            else if (bg.Image is { } img)
+            else if (bg.Css != null)
             {
-                // Chrome (verified with Chrome 131+): the image starts at the page box (inside the @page margins, padding
-                // included) and cover/contain refer to the page area's width with a zero height - cover fits the width,
-                // contain draws nothing; otherwise it has its natural size at 96 dpi
-                float iw = img.GetWidth() * CssValues.PxToPt, ih = img.GetHeight() * CssValues.PxToPt;
+                // Chrome (verified with Chrome 158): the positioning area starts at the page margin edge (the @page
+                // padding does not move it), is as wide as the page area minus the @page padding and as tall as the
+                // root element (the whole document, not one page); size, position and repeat apply to it as to any
+                // CSS background, the tiles cover the whole page. A zero height makes cover fit the width and
+                // contain draw nothing.
                 float s = box.GetWidth() / PageSize.GetWidth();   // layout units per paper point (shrink-to-fit)
                 float ox = box.GetX() + (MarginLeft - _pagePadding[3]) * s, top = box.GetTop() - (MarginTop - _pagePadding[0]) * s;
                 float aw = (PageSize.GetWidth() - MarginLeft - MarginRight) * s;
-                if (bg.Size is "cover" or "contain")
-                {
-                    float k = bg.Size == "cover" ? aw / img.GetWidth() : 0;
-                    iw = img.GetWidth() * k; ih = img.GetHeight() * k;
-                }
-                if (iw > 0.01f && ih > 0.01f)
-                {
-                    canvas.Rectangle(box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()).Clip().EndPath();
-                    bool tile = bg.Repeat is "" or "repeat";
-                    for (float y = top - ih; ; y -= ih)
-                    {
-                        for (float x = ox; ; x += iw)
-                        {
-                            canvas.AddImageWithTransformationMatrix(img, iw, 0, 0, ih, x, y);
-                            if (!tile || x + iw >= box.GetRight() - 0.01f) break;
-                        }
-                        if (!tile || y <= box.GetY() + 0.01f) break;
-                    }
-                }
+                float ah = Math.Max(RootHeight?.Invoke() ?? 0, 0.001f);
+                bg.Css.Draw(canvas, ox, top - ah, aw, ah, box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight());
             }
             canvas.RestoreState();
         });
@@ -1067,6 +1066,8 @@ internal sealed partial class HtmlBuilder
         _contentWidth = contentWidth;
         var body = root.Find("body") ?? root.Find("html") ?? root;
         var bodyStyle = body == root ? new ComputedStyle(null) : Style(body);
+        // an explicit height of the root element (html { height: 500px }) is its height for the @page background
+        RootCssHeight = root.Find("html") is { } html && Style(html).Length("height") is float rh && rh >= 0 ? rh : null;
         // the body's content box (inside its margins, borders and padding) is what percentages of its children refer to
         var children = Blocks(body, bodyStyle, body == root ? contentWidth : InnerWidth(bodyStyle, contentWidth));
         if (body == root) return children;

@@ -506,6 +506,30 @@ Test("HTML (Chrome): @page background image starts at the page box and 'cover' f
     Assert(Math.Abs(p.x) < 0.01 && Math.Abs(p.w - 842) < 0.5, $"pdfHTML: {p}");
 });
 
+Test("HTML (Chrome): @page background-size/-position lengths and percentages (positioning area = page area x root height)", () =>
+{
+    const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    (float w, float h, float x, float top) Cm(string pageCss, string body)
+    {
+        var pdf = Html("<!DOCTYPE html><style>@page{size:A4;background-image:url('" + png + "');background-repeat:no-repeat;" + pageCss + "} html,body{margin:0}</style>" + body);
+        using var d = new PdfDocument(new PdfReader(pdf));
+        var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
+        var m = System.Text.RegularExpressions.Regex.Match(ops, @"([\d.]+) 0 0 ([\d.]+) ([-\d.]+) ([-\d.]+) cm\s*/\w+ Do");
+        Assert(m.Success, "no background image drawn: " + pageCss);
+        float F(int i) => float.Parse(m.Groups[i].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return (F(1), F(2), F(3), 842 - F(4) - F(2));
+    }
+    void Near((float w, float h, float x, float top) c, float w, float h, float x, float top, string what) =>
+        Assert(Math.Abs(c.w - w) < 0.8 && Math.Abs(c.h - h) < 0.8 && Math.Abs(c.x - x) < 0.8 && Math.Abs(c.top - top) < 0.8, $"{what}: {c}");
+    // expected values measured in Chrome 158 (px * 0.75 = pt); the @page padding does not move the image
+    Near(Cm("margin:0;padding:110px 50px 40px 60px;background-size:60px 65px;background-position:65px 20px", "<p>x</p>"), 45, 48.75f, 48.75f, 15, "lengths");
+    Near(Cm("margin:20px;padding:10px;background-size:60px 65px;background-position:65px 20px", "<p>x</p>"), 45, 48.75f, 63.75f, 30, "margin");
+    Near(Cm("margin:20px;background-size:60px 65px;background-position:left bottom", "<div style='height:300px'></div>"), 45, 48.75f, 15, 191.25f, "bottom of the root");
+    Near(Cm("margin:20px;background-size:60px 65px;background-position:0 50%", "<div style='height:300px'></div>"), 45, 48.75f, 15, 103.125f, "50% of the root");
+    Near(Cm("margin:20px;background-size:60px 50%", "<div style='height:300px'></div>"), 45, 112.5f, 15, 15, "height % of the root");
+    Near(Cm("margin:20px;padding:30px 100px;background-size:100% 65px", "<div style='height:300px'></div>"), 415.5f, 48.75f, 15, 15, "width % of the page area minus padding");
+});
+
 Test("HTML (Chrome): a shorthand with one negative part is dropped as a whole", () =>
 {
     var b = Html("<!DOCTYPE html><style>@page{size:A4} body{margin:0;font:12px Arial} p{margin:0} .a{padding:-8px 0 0 40px}</style><p class=a>NEGA</p><p>PLAIN</p>");
