@@ -123,6 +123,12 @@ no test framework package. Add new tests there.
   standard 14). pdfHTML mode: canvas/iframe/audio produce nothing (no tag worker), video poster / embed images are shown.
   `@page` size/margins and margin boxes (`counter(page)`, `counter(pages)`, `counter(page, khmer)`) are drawn in an END_PAGE handler.
   All registered `FontProvider` fonts are appended as fallbacks (so Khmer works even with `font-family: Arial`).
+  Built-in fonts (`Kernel/Font/BuiltInFonts.cs`): the DLL embeds Hanuman Regular/Bold (OFL, `Resources/Fonts`); Khmer that
+  no font of the document can draw always falls back to it (HTML `LastResort`, Layout API `SplitByFontCoverage`), so
+  Khmer never shows as '?'/boxes. Without a font provider the converter uses `DefaultFontProvider(registerShippedFonts:
+  true)`: Hanuman + the private fonts copied into the git-ignored `Resources/PrivateFonts` on the build machine
+  (AIA Everest – never commit it); the first regular private face becomes the default family. Tests set
+  `BuiltInFonts.PrivateFontsEnabled = false` so results never depend on the build machine.
   Family matching follows CSS: font-stretch normal first (OS/2 usWidthClass: "AIA Everest" = Regular, not Condensed), then weight.
   `DefaultFontProvider` also finds installed system fonts by family name like a browser (`SystemFonts`: lazy name-table
   index of the OS font folders, .ttc via `PdfFontFactory.CreateTtcFont`; `registerSystemFonts: false` turns it off).
@@ -193,13 +199,21 @@ no test framework package. Add new tests there.
   Synthetic bold (both modes, like the browser – the user wants Chrome's bold, not iText's regular text): bold text in a
   font without a bold weight (the primary font or a fallback that draws some of its characters, e.g. Khmer MEF1/MEF2 or
   Khmer OS Muol Light next to bold AIA Everest) is emboldened (`Property.FONT_SYNTHESIS_BOLD`, per fallback segment,
-  advances unchanged; `font-synthesis(-weight): none` turns it off). The outline grows 1/128 em per side
-  (`LayoutEngine.SyntheticBoldOutset`) – half of Chrome's (Chrome's printed PDFs: 1/64 em per side, measured on
-  12/20/32px Khmer); the user found Chrome's strength unreadable for small Khmer MEF1 on screen, so keep it lighter: text + 8 offset copies go into the clip (Tr 7, copies in an empty-ActualText span so text
-  is extracted once) and the union is filled once. **Never a stroke**: viewers draw thin strokes at least 1 device pixel
-  wide (Acrobat "enhance thin lines"), so a stroked fake bold looked far heavier on screen than Chrome although it matched
-  at 300 dpi. Lesson: check appearance at screen resolution too, not only positions; `tools/PdfCompare` reports stroked
-  text ('Text weight') and font faces per page.
+  advances unchanged; `font-synthesis(-weight): none` turns it off). TrueType fonts: an embedded copy of the font whose
+  outlines grow `LayoutEngine.SyntheticBoldEm` (1/64 em, Chrome's strength) on each side (`GlyphEmbolden`, FreeType's
+  FT_Outline_EmboldenXY method; no hinting tables in that copy; BaseFont "…-SyntheticBold"), drawn as ordinary text (Tr 0).
+  CFF fonts (rare) fall back to text + 8 offset copies in a clip (Tr 7) filled once. **Never a stroke and never a clip
+  for TrueType**: viewers draw thin strokes at least 1 device pixel wide (Acrobat), and pdfium (Edge/Chrome's PDF viewer)
+  fills text clips without text anti-aliasing (73% fully black pixels vs 31% in Edge) – both looked far heavier than the
+  browser. Measured in pdfium at 100%: bold Khmer MEF1 ink 989 vs Edge/Chrome screen 997, title 5315 vs 5214.
+  Chrome's own print PDF misplaces Khmer marks in its fake-bold Type3 glyphs – never use it as the bold reference; compare
+  with Chrome's screen rendering (headless `--screenshot`) and render our PDF with pypdfium2 (= Edge's viewer).
+  Lesson: check appearance at screen resolution in the user's viewer, not only positions; `tools/PdfCompare` reports
+  stroked text ('Text weight') and font faces per page.
+  No-break spaces: legacy fonts (Khmer MEF1/MEF2) map U+00A0 to an unrelated glyph ("icircumflex"). Spaces that the
+  converter turns into U+00A0 (`white-space: nowrap/pre`) – and every U+00A0 in Chrome mode (Blink shapes it as a space) –
+  are measured and drawn with the space glyph (`Property.NBSP_AS_SPACE`, `Run.Glyphs`); pdfHTML mode draws a real
+  `&nbsp;` with the font's own glyph like iText. Subsets keep the `gasp` table like Chrome.
   `display:inline-block` = atomic inline box (`InlineBox`, shrink-to-fit width, bottom on the baseline);
   `background-image` url with size (contain/cover/lengths), repeat, position (`BackgroundImage`, padding-box origin,
   clipped to the border box); a block's CSS height/min-height is content-box (padding and borders added) unless

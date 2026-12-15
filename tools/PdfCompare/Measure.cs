@@ -52,7 +52,9 @@ static class Measure
         n = n.TrimStart('/');
         int plus = n.IndexOf('+');
         if (plus == 6) n = n.Substring(7);
-        return n.Replace("-Identity-H", "").Replace(",", "-");
+        // synthetic bold is drawn with an emboldened copy of the same face ("KhmerMEF1-SyntheticBold"): same face for the
+        // font-face check (iText7 draws that text regular in the same font)
+        return n.Replace("-Identity-H", "").Replace("-SyntheticBold", "").Replace(",", "-");
     }
 
     public static bool IsKhmer(char c) => c >= 'ក' && c <= '៿' || c >= '᧠' && c <= '᧿';

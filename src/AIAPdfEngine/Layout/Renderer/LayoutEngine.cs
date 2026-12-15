@@ -473,6 +473,10 @@ internal static partial class LayoutEngine
         public bool BoldSim, ItalicSim;
         /// <summary>Bold was asked for: a part drawn in a font without a bold weight is emboldened (<see cref="Property.FONT_SYNTHESIS_BOLD"/>).</summary>
         public bool SynthBold;
+        /// <summary>U+00A0 is measured and drawn with the space glyph (<see cref="Property.NBSP_AS_SPACE"/>).</summary>
+        public bool NbspAsSpace;
+        /// <summary>The characters whose glyphs are drawn for <paramref name="s"/>: U+00A0 becomes U+0020 when <see cref="NbspAsSpace"/>.</summary>
+        public string Glyphs(string s) => NbspAsSpace && s.IndexOf('\u00A0') >= 0 ? s.Replace('\u00A0', ' ') : s;
         public List<Underline>? Underlines;
         public Background? Bg;
         public PdfAction? Action;
@@ -500,6 +504,7 @@ internal static partial class LayoutEngine
         public float Measure(string s)
         {
             if (IsBox) return ImgML + ImgW + ImgMR;
+            s = Glyphs(s);
             float w = Font.GetWidth(s, Size);
             int n = s.Length;
             if (CharSpacing != 0) w += CharSpacing * n;
@@ -558,6 +563,7 @@ internal static partial class LayoutEngine
         r.Font = ResolveFont(c, out r.BoldSim, out r.ItalicSim);
         r.SynthBold = c.B(Property.FONT_SYNTHESIS_BOLD);
         if (r.SynthBold && !r.Font.IsBold()) r.BoldSim = true;
+        r.NbspAsSpace = c.B(Property.NBSP_AS_SPACE);
         r.Size = c.F(Property.FONT_SIZE, 12);
         r.Color = c.Get(Property.FONT_COLOR) as Color ?? ColorConstants.BLACK;
         r.Opacity = c.F(Property.FONT_OPACITY, 1) * c.OwnF(Property.OPACITY, 1);
@@ -576,19 +582,25 @@ internal static partial class LayoutEngine
         return r;
     }
 
-    /// <summary>Uses the FONT_FALLBACK fonts for characters the primary font cannot display.</summary>
+    /// <summary>
+    /// Uses the FONT_FALLBACK fonts for characters the primary font cannot display; Khmer that none of them can draw
+    /// uses the built-in Hanuman (never "?" or empty boxes, also with the default Helvetica).
+    /// </summary>
     private static IEnumerable<Run> SplitByFontCoverage(Run run, Ctx c)
     {
-        if (c.Get(Property.FONT_FALLBACK) is not PdfFont[] fallbacks || fallbacks.Length == 0 || run.Text.Length == 0)
+        var fallbacks = c.Get(Property.FONT_FALLBACK) as PdfFont[] ?? Array.Empty<PdfFont>();
+        bool Uncovered(int cp) => !run.Font.ContainsGlyph(cp) && !fallbacks.Any(f => f.ContainsGlyph(cp));
+        if (run.Text.Length == 0 || fallbacks.Length == 0 && !run.Text.Any(ch => BuiltInFonts.IsKhmer(ch) && Uncovered(ch)))
         {
             yield return run;
             yield break;
         }
+        bool bold = run.Font.IsBold() || run.BoldSim;
         PdfFont Pick(int cp)
         {
             if (cp < 0x20 || cp == 0x200B || cp == 0x200C || cp == 0x200D || run.Font.ContainsGlyph(cp)) return run.Font;
             foreach (var f in fallbacks) if (f.ContainsGlyph(cp)) return f;
-            return run.Font;
+            return BuiltInFonts.IsKhmer(cp) ? BuiltInFonts.Khmer(bold) : run.Font;
         }
         var text = run.Text;
         var sb = new System.Text.StringBuilder();
@@ -620,6 +632,7 @@ internal static partial class LayoutEngine
         if (font != r.Font) n.Primary = r.Primary ?? r.Font;
         n.Font = font;
         if (n.SynthBold) n.BoldSim = !font.IsBold();
+        else if (BuiltInFonts.IsKhmerBold(font)) n.BoldSim = false; // the built-in Hanuman Bold is a real bold face
         return n;
     }
 
@@ -1109,21 +1122,23 @@ internal static partial class LayoutEngine
                 c.SaveState();
                 if (r.Opacity < 1) c.SetExtGState(new PdfExtGState().SetFillOpacity(r.Opacity).SetStrokeOpacity(r.Opacity));
                 c.SetFillColor(r.Color);
-                c.BeginText().SetFontAndSize(r.Font, r.Size);
+                bool synth = r.BoldSim && r.SynthBold && r.StrokeWidth == null;
+                // synthetic bold of a TrueType font: the same font with emboldened outlines, drawn as ordinary text, so every
+                // viewer anti-aliases it like regular text (GlyphEmbolden; advances unchanged)
+                var boldFont = synth && r.Font is PdfType0Font t0 ? t0.GetSyntheticBold(SyntheticBoldUnits(t0)) : null;
+                c.BeginText().SetFontAndSize(boldFont ?? r.Font, r.Size);
                 if (r.CharSpacing != 0) c.SetCharacterSpacing(r.CharSpacing);
                 if (r.WordSpacing != 0 && r.Font is PdfType1Font) c.SetWordSpacing(r.WordSpacing);
                 if (Math.Abs(r.HScale - 100) > 0.01) c.SetHorizontalScaling(r.HScale);
                 if (r.Rise != 0) c.SetTextRise(r.Rise);
                 float sk = r.ItalicSim ? 0.21f : 0;
-                bool synth = r.BoldSim && r.SynthBold && r.StrokeWidth == null;
+                if (boldFont != null) synth = false;   // emboldened outlines: drawn as ordinary filled text, nothing else
                 if (synth)
                 {
-                    // CSS font-synthesis (browser fake bold): the glyph outline grows by half of Skia's embolden amount on
-                    // every side. The text and 8 offset copies are added to the clipping path (Tr 7: the union of all glyph
-                    // shapes) and that union is filled once - one filled outline with one anti-aliased edge, like Chrome's
-                    // emboldened glyphs. Not a stroke: viewers draw thin strokes at least one device pixel wide ("enhance thin
-                    // lines"), which made stroked fake bold look far heavier on screen. The copies sit in an ActualText span
-                    // with empty text, so the text is extracted once.
+                    // fonts whose outlines cannot be emboldened (CFF): the text and 8 offset copies are added to the clipping
+                    // path (Tr 7: the union of all glyph shapes) and that union is filled once. Not a stroke: viewers draw thin
+                    // strokes at least one device pixel wide. The copies sit in an ActualText span with empty text, so the
+                    // text is extracted once.
                     float e = SyntheticBoldOutset(r.Size);
                     c.SetTextRenderingMode(TextRenderingMode.CLIP);
                     c.BeginInkOnlySpan();
@@ -1131,11 +1146,11 @@ internal static partial class LayoutEngine
                     {
                         double a = k * Math.PI / 4;
                         c.SetTextMatrix(1, 0, sk, 1, s.X + (float)(e * Math.Cos(a)), baseline + (float)(e * Math.Sin(a)));
-                        c.ShowTextGlyphsOnly(s.Text);
+                        c.ShowTextGlyphsOnly(r.Glyphs(s.Text));
                     }
                     c.EndMarkedContent();
                 }
-                else if (r.BoldSim)
+                else if (r.BoldSim && boldFont == null)
                 {
                     c.SetTextRenderingMode(TextRenderingMode.FILL_STROKE).SetStrokeColor(r.StrokeColor ?? r.Color).SetLineWidth(r.StrokeWidth ?? r.Size / 30f);
                 }
@@ -1146,7 +1161,7 @@ internal static partial class LayoutEngine
                     if (r.StrokeWidth.HasValue) c.SetLineWidth(r.StrokeWidth.Value);
                 }
                 c.SetTextMatrix(1, 0, sk, 1, s.X, baseline);
-                c.ShowText(s.Text);
+                c.ShowText(r.Glyphs(s.Text));
                 c.EndText();
                 // the clip is the emboldened glyph union: fill a box that surely covers it (Khmer stacks reach far
                 // above the ascent and below the descent)
@@ -1165,10 +1180,14 @@ internal static partial class LayoutEngine
         }
     }
 
-    /// <summary>How far synthetic bold grows a glyph outline on each side, in points: 1/128 em. Chrome's printed PDFs use
-    /// 1/64 em per side (1/32 em in total, measured), but on the user's screens that closed up small Khmer text
-    /// (Khmer MEF1 at 9pt, dense subscript stacks) - so AIAPdfEngine emboldens half as much: still clearly bold, readable.</summary>
-    internal static float SyntheticBoldOutset(float sizePt) => sizePt / 128f;
+    /// <summary>How far synthetic bold grows a glyph outline on each side, in points (fraction of the font size).</summary>
+    internal static float SyntheticBoldOutset(float sizePt) => sizePt * SyntheticBoldEm;
+
+    /// <summary>Synthetic bold strength: outline growth on each side in em. See CLAUDE.md "Synthetic bold".</summary>
+    internal const float SyntheticBoldEm = 1 / 64f;
+
+    /// <summary><see cref="SyntheticBoldEm"/> in the font's units (the emboldened font variant is size independent).</summary>
+    private static int SyntheticBoldUnits(PdfType0Font f) => Math.Max(1, (int)Math.Round(f.Ttf.UnitsPerEm * SyntheticBoldEm));
 
     /// <summary>Width of the paragraph's text without wrapping (longest hard line).</summary>
     internal static float UnwrappedWidth(Paragraph p, Ctx c) => TextWidths(p, c).max;

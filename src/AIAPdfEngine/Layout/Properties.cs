@@ -30,6 +30,10 @@ namespace AIAPdfEngine.Layout.Properties
         /// <summary>The text asks for a bold weight: every part of it drawn in a font without a bold weight (also a fallback
         /// font, e.g. the Khmer font next to bold Latin text) is emboldened like browsers do (CSS font-synthesis-weight: auto).</summary>
         FONT_SYNTHESIS_BOLD,
+        /// <summary>No-break spaces (U+00A0) of the text are measured and drawn with the font's space glyph (U+0020) – they
+        /// stay non-breaking for line breaking. Browsers shape U+00A0 as a space (Blink); legacy fonts such as Khmer MEF1 map
+        /// U+00A0 to an unrelated glyph ("icircumflex") that would otherwise be drawn.</summary>
+        NBSP_AS_SPACE,
         /// <summary>A <see cref="BackgroundImage"/> drawn over the background colour of a block or cell.</summary>
         BACKGROUND_IMAGE,
         /// <summary>A <see cref="Properties.Transform"/> applied to the element's box (CSS <c>transform</c>).</summary>

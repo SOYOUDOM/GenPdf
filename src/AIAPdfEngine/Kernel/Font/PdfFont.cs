@@ -152,9 +152,13 @@ public class PdfType0Font : PdfFont
     private PdfDictionary? _cidFont, _descriptor;
     private PdfStream? _fontFile, _toUnicode;
     private readonly string _prefix;
+    /// <summary>Synthetic bold: outlines grown by this many font units on each side (0 = the font as it is).</summary>
+    private readonly double _embolden;
+    private readonly Dictionary<int, PdfType0Font> _boldVariants = new();
 
-    internal PdfType0Font(TrueTypeFont ttf, bool subset)
+    internal PdfType0Font(TrueTypeFont ttf, bool subset, double embolden = 0)
     {
+        _embolden = embolden;
         _ttf = ttf;
         _subset = subset && !ttf.IsCff;
         // subset tag (PDF 9.6.4): six random upper-case letters
@@ -164,7 +168,21 @@ public class PdfType0Font : PdfFont
 
     public TrueTypeFont GetFontProgram() => _ttf;
 
-    private string BaseName => (_subset ? _prefix : "") + _ttf.PostScriptName;
+    private string BaseName => (_subset ? _prefix : "") + _ttf.PostScriptName + (_embolden > 0 ? "-SyntheticBold" : "");
+
+    /// <summary>The same font with emboldened outlines (synthetic bold), grown by <paramref name="unitsPerSide"/> font units
+    /// on each side; glyphs, advances and shaping are those of this font. Null for fonts whose outlines cannot be
+    /// emboldened (CFF) – draw those another way.</summary>
+    internal PdfType0Font? GetSyntheticBold(int unitsPerSide)
+    {
+        if (_ttf.IsCff || unitsPerSide <= 0 || _embolden > 0) return null;
+        lock (_boldVariants)
+        {
+            if (!_boldVariants.TryGetValue(unitsPerSide, out var f))
+                _boldVariants[unitsPerSide] = f = new PdfType0Font(_ttf, true, unitsPerSide);
+            return f;
+        }
+    }
 
     protected override PdfDictionary CreateDictionary()
     {
@@ -181,12 +199,13 @@ public class PdfType0Font : PdfFont
         if (_ttf.IsFixedPitch) flags |= 1;
         if (_ttf.ItalicAngle != 0) flags |= 64;
         _descriptor.Put("Flags", new PdfNumber(flags));
-        _descriptor.Put("FontBBox", new PdfArray(_ttf.BBox.Select(v => (double)v).ToArray()));
+        double grow = _embolden * 1000.0 / _ttf.UnitsPerEm;   // emboldened outlines reach a little further
+        _descriptor.Put("FontBBox", new PdfArray(_ttf.BBox.Select((v, i) => v + (i < 2 ? -grow : grow)).ToArray()));
         _descriptor.Put("ItalicAngle", new PdfNumber(_ttf.ItalicAngle));
         _descriptor.Put("Ascent", new PdfNumber(_ttf.Ascent));
         _descriptor.Put("Descent", new PdfNumber(_ttf.Descent));
         _descriptor.Put("CapHeight", new PdfNumber(_ttf.CapHeight));
-        _descriptor.Put("StemV", new PdfNumber(_ttf.WeightClass >= 600 ? 140 : 80));
+        _descriptor.Put("StemV", new PdfNumber(IsBold() ? 140 : 80));
 
         _cidFont = new PdfDictionary().MakeIndirect();
         _cidFont.Put(PdfName.Type, PdfName.Font);
@@ -295,7 +314,7 @@ public class PdfType0Font : PdfFont
     public override int GetCapHeight() => _ttf.CapHeight;
     internal override float GetXHeightRatio() => _ttf.XHeight > 0 ? _ttf.XHeight / 1000f : 0.5f;
     public override string GetFontName() => _ttf.PostScriptName;
-    public override bool IsBold() => _ttf.WeightClass >= 600;
+    public override bool IsBold() => _ttf.WeightClass >= 600 || _embolden > 0;
     public override bool IsItalic() => _ttf.ItalicAngle != 0;
     public override bool ContainsGlyph(int cp) => _ttf.GetGlyph(cp) != 0;
     internal override bool UsesHexStrings => true;
@@ -333,7 +352,7 @@ public class PdfType0Font : PdfFont
         _cidFont.Put("W", w);
 
         // Font program
-        byte[] program = _subset ? _ttf.Subset(new HashSet<int>(gids)) : _ttf.Data;
+        byte[] program = _subset ? _ttf.Subset(new HashSet<int>(gids), _embolden) : _ttf.Data;
         _fontFile!.SetData(program, true);
         if (_ttf.IsCff) _fontFile.Put(PdfName.Subtype, new PdfName("OpenType"));
         else _fontFile.Put("Length1", new PdfNumber(program.Length));

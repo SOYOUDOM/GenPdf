@@ -59,7 +59,7 @@ public class ConverterProperties
     /// <summary>Registers a font file (creates a default font provider when needed).</summary>
     public ConverterProperties AddFont(string path, string? family = null)
     {
-        Fonts ??= new DefaultFontProvider();
+        Fonts ??= new DefaultFontProvider(registerShippedFonts: true);
         Fonts.AddFont(path, family);
         return this;
     }
@@ -270,7 +270,7 @@ internal sealed partial class HtmlBuilder
     {
         _props = props;
         SetViewport(props.PageSize ?? PageSize.A4, props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28));
-        _fonts = props.Fonts?.ForDocument() ?? new DefaultFontProvider();
+        _fonts = props.Fonts?.ForDocument() ?? new DefaultFontProvider(registerShippedFonts: true);
         // Chrome mode always has the standard fonts; pdfHTML uses only the provider's fonts (new FontProvider() + AddDirectory:
         // unknown families get the best-ranked registered face, like iText's FontSelector) unless it has none at all
         if (props.PdfHtml ? !_fonts.GetFamilies().Any() : !_fonts.GetFamilies().Contains("helvetica")) _fonts.AddStandardPdfFonts();
@@ -1392,6 +1392,9 @@ internal sealed partial class HtmlBuilder
         ctx.LastSpace = t.EndsWith(' ') || t.EndsWith('\n');
         if (!IsHtmlWhiteSpace(t)) ctx.HasContent = true;
         var run = AddRun(ctx.P, t, st, ctx.Link);
+        // U+00A0 draws as a space: always in Chrome mode (Blink shapes no-break spaces with the space glyph), and in both
+        // modes where the no-break spaces stand for the document's spaces (white-space nowrap/pre - iText never converts them)
+        if (!_props.PdfHtml || ws is "nowrap" or "pre") run.SetProperty(Property.NBSP_AS_SPACE, true);
         if (ctx.PendingDestination != null) { run.SetDestination(ctx.PendingDestination); ctx.PendingDestination = null; }
     }
 
@@ -1399,7 +1402,7 @@ internal sealed partial class HtmlBuilder
     {
         var run = new Text(text);
         var (font, simBold, simItalic, fallbacks) = FontFor(st);
-        run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(WithLastResort(text, font, fallbacks));
+        run.SetFont(font).SetFontSize(st.FontSize).SetFontFallback(WithLastResort(text, font, fallbacks, WantsBold(st)));
         // CSS: every inline box is as tall as its own line-height (inherited, so it differs from the block's only
         // when an inline element sets one)
         if (LeadingOf(st) is { } runLeading) run.SetProperty(Property.LEADING, runLeading);
@@ -1451,7 +1454,7 @@ internal sealed partial class HtmlBuilder
     }
 
     /// <summary>Adds installed fonts for characters that neither the font nor its fallbacks can show (like a browser).</summary>
-    private PdfFont[] WithLastResort(string text, PdfFont font, PdfFont[] fallbacks)
+    private PdfFont[] WithLastResort(string text, PdfFont font, PdfFont[] fallbacks, bool bold)
     {
         List<PdfFont>? extra = null;
         for (int i = 0; i < text.Length; i++)
@@ -1459,7 +1462,7 @@ internal sealed partial class HtmlBuilder
             int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? char.ConvertToUtf32(text[i], text[++i]) : text[i];
             if (cp < 0x21 || cp is 0xA0 or 0xAD || cp >= 0x200B && cp <= 0x200F || cp is 0x2060 or 0xFEFF || cp >= 0xFE00 && cp <= 0xFE0F) continue;
             if (font.ContainsGlyph(cp) || fallbacks.Any(f => f.ContainsGlyph(cp)) || extra != null && extra.Any(f => f.ContainsGlyph(cp))) continue;
-            if (_fonts.LastResort(cp) is { } lr) (extra ??= new List<PdfFont>()).Add(lr);
+            if (_fonts.LastResort(cp, bold) is { } lr) (extra ??= new List<PdfFont>()).Add(lr);
         }
         return extra == null ? fallbacks : fallbacks.Concat(extra.Distinct()).ToArray();
     }

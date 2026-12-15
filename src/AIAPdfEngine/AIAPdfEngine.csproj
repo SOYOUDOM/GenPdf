@@ -27,6 +27,13 @@
     <!-- Brotli static dictionary (RFC 7932 appendix A) for WOFF2 fonts (MIT, see Resources/brotli-LICENSE.txt) -->
     <EmbeddedResource Include="Resources/brotli-dictionary.bin.gz" LogicalName="AIAPdfEngine.Resources.brotli-dictionary.bin.gz" />
     <None Include="Resources/brotli-LICENSE.txt" Pack="true" PackagePath="" />
+    <!-- Built-in Khmer font, used when no font is set up (SIL Open Font License, see Resources/Fonts/Hanuman-OFL.txt) -->
+    <EmbeddedResource Include="Resources/Fonts/Hanuman-Regular.ttf.gz" LogicalName="AIAPdfEngine.Resources.Fonts.Hanuman-Regular.ttf.gz" />
+    <EmbeddedResource Include="Resources/Fonts/Hanuman-Bold.ttf.gz" LogicalName="AIAPdfEngine.Resources.Fonts.Hanuman-Bold.ttf.gz" />
+    <None Include="Resources/Fonts/Hanuman-OFL.txt" Pack="true" PackagePath="" />
+    <!-- Optional private fonts (e.g. AIA Everest) copied into Resources/PrivateFonts on the build machine; the folder is
+         git-ignored, so the public repository never contains them (see Resources/PrivateFonts/README.md) -->
+    <EmbeddedResource Include="Resources/PrivateFonts/*.ttf;Resources/PrivateFonts/*.otf" LogicalName="AIAPdfEngine.Resources.PrivateFonts.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

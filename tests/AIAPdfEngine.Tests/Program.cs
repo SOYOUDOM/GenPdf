@@ -24,6 +24,9 @@ void Test(string name, Action body)
 }
 void Assert(bool cond, string msg) { if (!cond) throw new Exception(msg); }
 
+// Results must not depend on private fonts compiled into the DLL on a build machine (Resources/PrivateFonts).
+BuiltInFonts.PrivateFontsEnabled = false;
+
 // The library ships without MD5/RC4. Test that legacy encryption (R2-R4) is refused by default, then register a
 // test-only MD5/RC4 implementation (TestLegacyAlgorithms below, never shipped) so the R2-R4 code paths stay covered.
 Test("Legacy encryption (RC4 / AES-128) is refused by default: the library ships no MD5/RC4", () =>
@@ -1049,7 +1052,7 @@ Test("HTML pdfHTML: underline / line-through / overline at -1/10, +1/4, +9/10 of
         Assert(ys.Any(v => Math.Abs(h - v - y) < 0.02f), $"decoration line at {y} missing: " + string.Join(",", ys));
 });
 
-Test("HTML: bold text in a font without a bold face – also a fallback font (Khmer next to bold Latin) – is emboldened like Chrome in both modes (filled outline, no stroke), advances unchanged, text extracted once", () =>
+Test("HTML: bold text in a font without a bold face – also a fallback font (Khmer next to bold Latin) – is emboldened like Chrome in both modes (embedded emboldened outlines drawn as plain text: no stroke, no clip), advances unchanged, text extracted once", () =>
 {
     var khmer = FindUp(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts", "KhmerOSmuollight.ttf"));
     const string latin = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", latinBold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
@@ -1067,10 +1070,22 @@ Test("HTML: bold text in a font without a bold face – also a fallback font (Kh
             AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body style=\"margin:0\"><p style=\"font-family:'DejaVu Sans';" + style + "\">AIA \u1780\u17B6\u179A\u1796\u17B6\u179A<span style=\"font-weight:normal\">|</span></p></body>", ms, props);
             using var d = new PdfDocument(new PdfReader(ms.ToArray()));
             var ops = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
-            // fake bold = glyphs added to the clip (7 Tr) and filled once; never a stroke (viewers widen thin strokes)
-            Assert(!System.Text.RegularExpressions.Regex.IsMatch(ops, @"\b[12] Tr"), "no stroked text");
+            // fake bold = an embedded copy of the font with emboldened outlines, drawn as ordinary text (Tr 0): never a
+            // stroke (viewers widen thin strokes) nor a clip (pdfium fills text clips without text anti-aliasing)
+            Assert(!System.Text.RegularExpressions.Regex.IsMatch(ops, @"\b[1-7] Tr"), "plain filled text only");
             Assert(PdfTextExtractor.GetTextFromPage(d.GetPage(1)).Replace("\n", "").Contains("AIA \u1780\u17B6\u179A\u1796\u17B6\u179A|"), "text extracted once");
-            return (System.Text.RegularExpressions.Regex.Matches(ops, @"\b7 Tr").Count, 0);
+            var fonts = d.GetPage(1).GetResources().GetPdfObject().GetAsDictionary(PdfName.Font)!;
+            int synthetic = fonts.KeySet().Count(k => (fonts.GetAsDictionary(k)?.GetAsName(new PdfName("BaseFont"))?.GetValue() ?? "").EndsWith("-SyntheticBold"));
+            if (synthetic > 0)
+            {
+                // the emboldened program keeps glyph ids/advances and grows the outlines; it carries no hinting
+                var bold = fonts.KeySet().Select(k => fonts.GetAsDictionary(k)!).First(f => f.GetAsName(new PdfName("BaseFont"))!.GetValue().EndsWith("-SyntheticBold"));
+                var desc = bold.GetAsArray(new PdfName("DescendantFonts"))!.GetAsDictionary(0)!.GetAsDictionary(new PdfName("FontDescriptor"))!;
+                var prog = desc.GetAsStream(new PdfName("FontFile2"))!.GetBytes();
+                var ttf = new TrueTypeFont(prog);
+                Assert(!ttf.HasTable("fpgm") && !ttf.HasTable("prep"), "emboldened font is unhinted");
+            }
+            return (synthetic, 0);
         }
         string mode = chrome ? "chrome" : "pdfHTML";
         Assert(Render("font-weight:bold").stroked == 1, $"{mode}: only the Khmer part (font without bold) is emboldened");
@@ -1090,6 +1105,92 @@ Test("HTML: bold text in a font without a bold face – also a fallback font (Kh
         AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body style=\"margin:0\"><p style=\"font-family:'DejaVu Sans';" + style + "\">AIA \u1780\u17B6\u179A\u1796\u17B6\u179A <span style=\"font-weight:normal\">|</span></p></body>", ms, props);
         return ms.ToArray();
     }
+});
+
+Test("HTML: no-break spaces made from white-space:nowrap spaces draw the space glyph (both modes); a real &nbsp; too in Chrome mode (Blink)", () =>
+{
+    var font = FindUp(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts", "Battambang-Regular.ttf"));
+    if (font == null) { Console.WriteLine("        (skipped: font not found)"); return; }
+    var ttf = new TrueTypeFont(File.ReadAllBytes(font));
+    int space = ttf.GetGlyph(' '), nbsp = ttf.GetGlyph(0xA0);
+    Assert(space != nbsp, "test font maps U+00A0 to its own glyph");
+    string Hex(int gid) => gid.ToString("x4");
+    string Ops(string body, bool chrome)
+    {
+        var fp = new AIAPdfEngine.Html.FontProvider(); fp.AddFont(font);
+        var props = new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(fp);
+        if (chrome) props.SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome);
+        var ms = new MemoryStream();
+        AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body style=\"font-family:Battambang\">" + body + "</body>", ms, props);
+        using var d = new PdfDocument(new PdfReader(ms.ToArray()));
+        Assert(PdfTextExtractor.GetTextFromPage(d.GetPage(1)).Contains("ab"[0]), "text extractable");
+        return System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes()).ToLowerInvariant();
+    }
+    foreach (var chrome in new[] { false, true })
+    {
+        var ops = Ops("<p style=\"white-space:nowrap\">a b c</p>", chrome);
+        Assert(ops.Contains(Hex(space)) && !ops.Contains(Hex(nbsp)), $"{(chrome ? "chrome" : "pdfHTML")}: nowrap spaces use the space glyph");
+    }
+    Assert(Ops("<p>a&nbsp;b</p>", true).Contains(Hex(space)), "chrome: &nbsp; drawn with the space glyph (Blink)");
+    Assert(Ops("<p>a&nbsp;b</p>", false).Contains(Hex(nbsp)), "pdfHTML: &nbsp; drawn with the font's U+00A0 glyph (iText)");
+});
+
+Test("Built-in fonts: Khmer without any font setup is drawn with the embedded Hanuman (HTML both modes, Layout API), never '?' or boxes", () =>
+{
+    const string kh = "សួស្តីពិភពលោក";
+    List<string> Fonts(byte[] pdf)
+    {
+        using var d = new PdfDocument(new PdfReader(pdf));
+        var fonts = d.GetPage(1).GetPdfObject().GetAsDictionary(PdfName.Resources)!.GetAsDictionary(PdfName.Font)!;
+        return fonts.KeySet().Select(k => fonts.GetAsDictionary(k)!.GetAsName(new PdfName("BaseFont"))!.GetValue()).ToList();
+    }
+    foreach (var props in new[] { new AIAPdfEngine.Html.ConverterProperties(), new AIAPdfEngine.Html.ConverterProperties().SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome),
+                                  // a provider without any Khmer font (production-style empty provider + standard fonts)
+                                  new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(new AIAPdfEngine.Html.FontProvider().AddStandardPdfFonts()) })
+    {
+        var ms = new MemoryStream();
+        AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body><p>Hello " + kh + "</p><p><b>" + kh + "</b></p></body>", ms, props);
+        var pdf = ms.ToArray();
+        var t = Text(pdf);
+        Assert(t.Split('\n').SequenceEqual(new[] { "Hello " + kh, kh }), "Khmer text extractable: " + t);
+        var f = Fonts(pdf);
+        Assert(f.Any(n => n.EndsWith("+Hanuman")), "regular Khmer uses the built-in Hanuman: " + string.Join(",", f));
+        Assert(f.Any(n => n.EndsWith("+Hanuman-Bold")), "bold Khmer uses the built-in Hanuman Bold: " + string.Join(",", f));
+        Assert(f.Any(n => n.Contains("Times")), "Latin text keeps the default Times: " + string.Join(",", f));
+    }
+    // Layout API with the default Helvetica
+    var lm = new MemoryStream();
+    using (var pdfDoc = new PdfDocument(new PdfWriter(lm)))
+    using (var doc = new Document(pdfDoc))
+        doc.Add(new Paragraph("Hello " + kh));
+    var lf = Fonts(lm.ToArray());
+    Assert(Text(lm.ToArray()).Contains("Hello " + kh), "layout: Khmer text extractable");
+    Assert(lf.Any(n => n.Contains("Helvetica")) && lf.Any(n => n.Contains("Hanuman")), "layout: Helvetica + built-in Hanuman: " + string.Join(",", lf));
+});
+
+Test("Built-in fonts: private fonts compiled into the DLL are registered without setup and the first regular one becomes the default family", () =>
+{
+    var dir = FindUpDir(Path.Combine("samples", "AIAPdfEngine.Demo", "assets", "fonts"));
+    if (dir == null) { Console.WriteLine("        (skipped: sample fonts not found)"); return; }
+    BuiltInFonts.TestPrivateFonts = new List<(string, byte[])> { ("Battambang-Bold.ttf", File.ReadAllBytes(Path.Combine(dir, "Battambang-Bold.ttf"))),
+                                                                ("Battambang-Regular.ttf", File.ReadAllBytes(Path.Combine(dir, "Battambang-Regular.ttf"))) };
+    BuiltInFonts.PrivateFontsEnabled = true;
+    try
+    {
+        var ms = new MemoryStream();
+        AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body><p>Plain</p><p><b>Bold</b></p></body>", ms);
+        using var d = new PdfDocument(new PdfReader(ms.ToArray()));
+        var fonts = d.GetPage(1).GetPdfObject().GetAsDictionary(PdfName.Resources)!.GetAsDictionary(PdfName.Font)!;
+        var names = fonts.KeySet().Select(k => fonts.GetAsDictionary(k)!.GetAsName(new PdfName("BaseFont"))!.GetValue()).ToList();
+        Assert(names.Any(n => n.EndsWith("Battambang-Regular")) && names.Any(n => n.EndsWith("Battambang-Bold")) && !names.Any(n => n.Contains("Times")),
+            "default family = the private regular font, bold face used for <b>: " + string.Join(",", names));
+        // an explicit provider is never changed by the private fonts (production: new FontProvider() + AddDirectory)
+        var ms2 = new MemoryStream();
+        AIAPdfEngine.Html.HtmlConverter.ConvertToPdf("<!DOCTYPE html><body><p>Plain</p></body>", ms2,
+            new AIAPdfEngine.Html.ConverterProperties().SetFontProvider(new AIAPdfEngine.Html.DefaultFontProvider()));
+        Assert(Text(ms2.ToArray()) == "Plain" && !System.Text.Encoding.Latin1.GetString(ms2.ToArray()).Contains("Battambang"), "explicit provider unchanged");
+    }
+    finally { BuiltInFonts.PrivateFontsEnabled = false; BuiltInFonts.TestPrivateFonts = null; }
 });
 
 Test("HTML pdfHTML: fonts – unknown family uses the registered fonts (FontSelector), weight picks the face, italic = style bits", () =>

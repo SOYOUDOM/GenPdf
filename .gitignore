@@ -14,3 +14,6 @@ tools/shaping/fuzz.txt
 !/samples/AIAPdfEngine.Demo/assets/letters/fonts/README.md
 /samples/AIAPdfEngine.Demo/assets/letters-comparison/
 /Letter-Comparison/
+# private fonts embedded into AIAPdfEngine.dll on the build machine only (never commit them)
+/src/AIAPdfEngine/Resources/PrivateFonts/*
+!/src/AIAPdfEngine/Resources/PrivateFonts/README.md

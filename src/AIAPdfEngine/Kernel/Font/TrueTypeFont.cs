@@ -82,6 +82,8 @@ public sealed class TrueTypeFont
     private static int U16(byte[] d, int o) => (d[o] << 8) | d[o + 1];
     private static short S16(byte[] d, int o) => (short)((d[o] << 8) | d[o + 1]);
     private static uint U32(byte[] d, int o) => (uint)((d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3]);
+    /// <summary>True when the font file has the table (e.g. "glyf", "fpgm").</summary>
+    public bool HasTable(string tag) => _tables.ContainsKey(tag);
     private int Table(string tag) => _tables.TryGetValue(tag, out var t) ? t.offset : -1;
     private byte[] Slice(string tag) { var (o, l) = _tables[tag]; return Data.SubArray(o, Math.Min(l, Data.Length - o)); }
     private int Scale(int v) => (int)Math.Round(v * 1000.0 / UnitsPerEm);
@@ -263,7 +265,11 @@ public sealed class TrueTypeFont
     /// Returns a font program keeping glyph IDs unchanged but emptying the outlines of unused glyphs
     /// (composite glyph components are included automatically).
     /// </summary>
-    public byte[] Subset(HashSet<int> usedGlyphs)
+    public byte[] Subset(HashSet<int> usedGlyphs) => Subset(usedGlyphs, 0);
+
+    /// <summary>Subset whose glyph outlines are grown by <paramref name="embolden"/> font units on each side
+    /// (synthetic bold, <see cref="GlyphEmbolden"/>); 0 = the original outlines. An emboldened font has no hinting.</summary>
+    internal byte[] Subset(HashSet<int> usedGlyphs, double embolden)
     {
         if (IsCff || Table("glyf") < 0 || Table("loca") < 0) return Data;
         int locaO = Table("loca"), glyfO = Table("glyf");
@@ -301,7 +307,12 @@ public sealed class TrueTypeFont
             long start = loca[g], end = loca[g + 1];
             if (end > start && glyfO + end <= Data.Length)
             {
-                glyf.Write(Data, glyfO + (int)start, (int)(end - start));
+                if (embolden > 0)
+                {
+                    var eg = GlyphEmbolden.Glyph(Data.SubArray(glyfO + (int)start, (int)(end - start)), embolden);
+                    glyf.Write(eg, 0, eg.Length);
+                }
+                else glyf.Write(Data, glyfO + (int)start, (int)(end - start));
                 while (glyf.Length % 4 != 0) glyf.WriteByte(0);
             }
         }
@@ -310,8 +321,16 @@ public sealed class TrueTypeFont
         var head = Slice("head");
         head[50] = 0; head[51] = 1; // long loca
         head[8] = head[9] = head[10] = head[11] = 0; // checkSumAdjustment
-        var tags = new[] { "head", "hhea", "maxp", "hmtx", "loca", "glyf", "cvt ", "fpgm", "prep", "cmap", "OS/2", "post", "name" }
-            .Where(_tables.ContainsKey).ToList();
+        if (embolden > 0)
+        {
+            // the font's bounding box grows with the outlines
+            int grow = (int)Math.Ceiling(embolden);
+            void Put(int pos, int v) { head[pos] = (byte)(v >> 8); head[pos + 1] = (byte)v; }
+            Put(36, S16(head, 36) - grow); Put(38, S16(head, 38) - grow); Put(40, S16(head, 40) + grow); Put(42, S16(head, 42) + grow);
+        }
+        // hinting programs (cvt/fpgm/prep) do not fit emboldened outlines: such a font is drawn unhinted
+        var tags = new[] { "head", "hhea", "maxp", "hmtx", "loca", "glyf", "cvt ", "fpgm", "prep", "cmap", "OS/2", "post", "name", "gasp" }
+            .Where(t => _tables.ContainsKey(t) && !(embolden > 0 && t is "cvt " or "fpgm" or "prep")).ToList();
         return Rebuild(tags, t => t switch
         {
             "head" => head,

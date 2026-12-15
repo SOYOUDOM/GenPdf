@@ -88,6 +88,26 @@ public class FontProvider
     /// </summary>
     public FontProvider AddSystemFonts() { _systemFonts = true; return this; }
 
+    /// <summary>
+    /// Registers the fonts compiled into AIAPdfEngine.dll: Hanuman Regular/Bold for Khmer (always present) and the
+    /// private fonts that were in Resources/PrivateFonts when the DLL was built (e.g. AIA Everest). The family of the
+    /// first regular private face becomes the default family (used when the CSS names no known font).
+    /// </summary>
+    public FontProvider AddBuiltInFonts()
+    {
+        AddFont(BuiltInFonts.HanumanRegular);
+        AddFont(BuiltInFonts.HanumanBold);
+        string? defaultFamily = null;
+        foreach (var (_, data) in BuiltInFonts.PrivateFonts)
+        {
+            int before = _faces.Count;
+            try { AddFont(data); } catch (Exception) { continue; }
+            if (defaultFamily == null) defaultFamily = _faces.Skip(before).FirstOrDefault(f => !f.Bold && !f.Italic)?.Family;
+        }
+        if (defaultFamily != null) SetDefaultFamily(defaultFamily);
+        return this;
+    }
+
     /// <summary>Registers a font file. The family/style come from the font, or from the arguments.</summary>
     public FontProvider AddFont(string path, string? family = null, bool? bold = null, bool? italic = null) =>
         AddFont(File.ReadAllBytes(path), family, bold, italic, path);
@@ -297,8 +317,10 @@ public class FontProvider
     /// An installed font that has a glyph for <paramref name="cp"/> when no registered font has one (browsers fall back to
     /// any system font): regular faces of well-known Unicode fonts first, then any face. Null when system fonts are off.
     /// </summary>
-    internal PdfFont? LastResort(int cp)
+    internal PdfFont? LastResort(int cp, bool bold = false)
     {
+        // Khmer never shows as "?" or boxes: the built-in Hanuman draws it on any machine (same result everywhere)
+        if (BuiltInFonts.IsKhmer(cp)) return BuiltInFonts.Khmer(bold);
         if (!_systemFonts) return null;
         lock (_lastResort)
         {
@@ -335,9 +357,13 @@ public class FontProvider
 /// </summary>
 public class DefaultFontProvider : FontProvider
 {
+    /// <param name="registerShippedFonts">Also registers the fonts compiled into the DLL (<see cref="FontProvider.AddBuiltInFonts"/>):
+    /// Hanuman for Khmer and the private fonts of the build (e.g. AIA Everest, then the default family). The converter
+    /// uses this when no font provider is set.</param>
     public DefaultFontProvider(bool registerStandardPdfFonts = true, bool registerShippedFonts = false, bool registerSystemFonts = true)
     {
         if (registerStandardPdfFonts) AddStandardPdfFonts();
+        if (registerShippedFonts) AddBuiltInFonts();
         if (registerSystemFonts) AddSystemFonts();
     }
 }

@@ -145,6 +145,11 @@ Document doc = HtmlConverter.ConvertToDocument(htmlString, pdfDocument, props);
 IList<IBlockElement> elements = HtmlConverter.ConvertToElements(htmlString, props);
 ```
 
+**Fonts without any setup.** Khmer always renders: the DLL contains Hanuman Regular/Bold (OFL) and uses it for any Khmer
+text that no other font can draw, so it never shows as "?" or empty boxes. When no font provider is set, the converter
+also registers the fonts that were copied into `src/AIAPdfEngine/Resources/PrivateFonts` before the DLL was built
+(e.g. AIA Everest – that folder is git-ignored, see its README); the regular one becomes the default font instead of Times.
+
 **Images, stylesheets and fonts referenced by the HTML.** They are loaded by a resource retriever. The default one only reads files inside the base folder (`SetBaseUri`). It refuses `../` paths that leave the folder, absolute paths, `file:` URLs elsewhere, network shares and every http(s) URL. The library contains no HTTP client, so it never downloads anything by itself. `data:` URIs always work.
 
 ```csharp
