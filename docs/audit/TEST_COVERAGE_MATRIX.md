@@ -1,6 +1,6 @@
 # Test coverage matrix
 
-`tests` = `tests/AIAPdfEngine.Tests` (138 tests, all passing). `harness` = `tools/AuditHarness` (149 adversarial cases,
+`tests` = `tests/AIAPdfEngine.Tests` (139 tests, all passing). `harness` = `tools/AuditHarness` (149 adversarial cases,
 each in its own process with a timeout and a 2 GB heap limit). `samples` = the 18 demo samples (+ qpdf). `letters` =
 `tools/PdfCompare` (33 templates vs iText7 production output).
 
@@ -21,4 +21,4 @@ each in its own process with a timeout and a 2 GB heap limit). `samples` = the 1
 | SVG | yes (new: `<use>` bomb) | recursion, huge paths | – | `<pattern>/<mask>/filter` (unsupported) |
 | Resource access (security) | yes (new: symlinks) | 15 traversal probes, `<base href>`, data URIs, positive control | – | Windows junctions (same code path, not run here) |
 | Concurrency | yes (new: font registry) | 384 parallel conversions deterministic, cascade order, shared fonts | – | Long-running soak test |
-| Barcodes | yes | QR over capacity, EAN invalid input, Code128 non-Latin | zxing decode in earlier work | EAN input validation (D16, open) |
+| Barcodes | yes (new: EAN-13 validation) | QR over capacity, EAN invalid input refused, Code128 non-Latin | zxing decode of sample 09 | Code 128 non-Latin input (D23) |

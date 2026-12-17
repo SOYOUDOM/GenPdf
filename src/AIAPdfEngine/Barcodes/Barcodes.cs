@@ -150,7 +150,11 @@ public class Barcode128 : Barcode1D
     }
 }
 
-/// <summary>EAN-13 product code (12 digits + computed check digit).</summary>
+/// <summary>
+/// EAN-13 product code. The code is 12 digits (the check digit is computed) or 13 digits whose last digit is the correct
+/// check digit. Anything else – letters, other lengths, a wrong check digit – throws <see cref="ArgumentException"/> when
+/// the barcode is drawn, so an invalid number never prints as a different, scannable product code.
+/// </summary>
 public class BarcodeEAN : Barcode1D
 {
     private static readonly string[] L = { "0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011" };
@@ -171,10 +175,14 @@ public class BarcodeEAN : Barcode1D
     {
         get
         {
-            var digits = new string(code.Where(char.IsDigit).ToArray());
-            if (digits.Length < 12) digits = digits.PadLeft(12, '0');
-            digits = digits[..12];
-            return digits + CalculateEANParity(digits);
+            var c = code ?? "";
+            // ASCII digits only: char.IsDigit would also accept Khmer, Arabic-Indic… digits
+            if (c.Length is not (12 or 13) || c.Any(ch => ch < '0' || ch > '9'))
+                throw new ArgumentException($"An EAN-13 code is 12 digits, or 13 digits ending with the check digit; got \"{c}\".");
+            int check = CalculateEANParity(c.Substring(0, 12));
+            if (c.Length == 13 && c[12] - '0' != check)
+                throw new ArgumentException($"Wrong EAN-13 check digit in \"{c}\": the check digit for {c.Substring(0, 12)} is {check}.");
+            return c.Substring(0, 12) + check;
         }
     }
 

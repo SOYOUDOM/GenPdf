@@ -1,7 +1,7 @@
 # Untested scenarios and known limits
 
 What this audit did **not** cover, or covered only partly. None of these is known to be broken; each is a place where
-a bug could still hide. Open defects are in `DEFECT_REGISTER.md` (D16, D20–D25).
+a bug could still hide. Open defects are in `DEFECT_REGISTER.md` (D20–D25).
 
 ## Not run in this environment
 | Scenario | Why not | Suggested check |

@@ -2230,6 +2230,30 @@ Test("Audit: deep HTML on a small-stack thread (IIS: 256 KB) throws Insufficient
     Assert(error is InsufficientExecutionStackException, "expected InsufficientExecutionStackException, got " + (error?.GetType().Name ?? "no exception"));
 });
 
+Test("Audit: EAN-13 accepts 12 digits or 13 with the right check digit; anything else throws ArgumentException", () =>
+{
+    string Bars(string code)
+    {
+        var ms = new MemoryStream();
+        using (var pdf = new PdfDocument(new PdfWriter(ms)))
+        {
+            var b = new BarcodeEAN(pdf); b.SetCode(code);
+            new PdfCanvas(pdf.AddNewPage()).AddXObjectAt(b.CreateFormXObject(null, null, pdf), 10, 10);
+        }
+        return Text(ms.ToArray());
+    }
+    // 590123412345 → check digit 7 (GS1 example); both forms draw the same code
+    Bars("590123412345"); Bars("5901234123457");
+    Assert(BarcodeEAN.CalculateEANParity("590123412345") == 7, "check digit");
+    // before: letters became zeros, short codes were padded, long ones cut, a wrong check digit silently replaced
+    foreach (var bad in new[] { "", "12345", "abcdefghijkl", "59012341234X", "5901234123458", "12345678901234567", "٥٩٠١٢٣٤١٢٣٤٥", " 590123412345" })
+    {
+        bool threw = false;
+        try { Bars(bad); } catch (ArgumentException) { threw = true; }
+        Assert(threw, "accepted invalid EAN-13 \"" + bad + "\"");
+    }
+});
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {

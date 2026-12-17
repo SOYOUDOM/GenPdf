@@ -240,6 +240,8 @@ Hostile or broken input must end in a catchable exception, never a process crash
 - Selector matching uses Blink's fail-states (linear); SVG draws at most 200 000 element instances; GSUB/GPOS parsing has
   a 4 M entry budget (corrupt tables are dropped like HarfBuzz); image/font headers are validated → `InvalidDataException`.
 - `LocalResourceRetriever` never follows symbolic links/junctions; stamping an encrypted file needs the owner password.
+- `BarcodeEAN` draws only 12 digits or 13 digits with the correct check digit, else `ArgumentException` (owner's decision:
+  an invalid number must never print as a different, scannable product code).
 
 ## Shaping engine – lessons that must not regress
 The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz 11 with **0 differences** on 8 fonts

@@ -23,7 +23,7 @@ This audit found and fixed real defects; it does **not** prove the engine is fre
 |---|---|---|
 | Critical (process crash or endless loop) | D01 nested PDF objects, D04 deep HTML, D28 small-stack threads | – |
 | High (memory exhaustion, multi-minute hangs) | D02 Flate bomb, D06 selector matching, D07 `@page` loop, D08 SVG `<use>`, D11 images, D27 nested flex, D29 nested inline-blocks | – |
-| Medium (security, wrong data) | D03 predictors, D05 lone surrogates, D09 symlink escape, D10 stamping without owner password, D12 font registry race, D17 corrupt fonts | **D16 EAN-13 accepts invalid input silently** |
+| Medium (security, wrong data) | D03 predictors, D05 lone surrogates, D09 symlink escape, D10 stamping without owner password, D12 font registry race, D16 EAN-13 invalid input, D17 corrupt fonts | – |
 | Low | D13, D14, D15, D18, D19 | D20, D21, D22, D23, D24, D25 (minor, see register) |
 
 D26 (right-to-left scripts) is a documented unsupported feature, not a defect.
@@ -47,13 +47,14 @@ All are the specified or reference-engine behaviour; none changes the public API
 - Chrome mode ignores an `@page` rule whose margins leave no page area (as Chrome does).
 - Numeric character references follow HTML5 (`&#0;` → U+FFFD, `&#128;` → €).
 - Ordered lists outside a counter style's range fall back to decimal (`<ol type=I start=5000>`).
+- `BarcodeEAN` throws `ArgumentException` for anything but 12 digits or 13 digits with the correct check digit (D16).
 None of the 18 samples or 33 letter templates changes by a single pixel or position.
 
-## Decision needed from the owner
-**D16 – EAN-13 input validation.** `BarcodeEAN` silently turns invalid input into a different, valid-looking barcode
-(letters become zeros, short codes are padded, long codes cut, a wrong check digit is replaced). iText does not
-validate either, so throwing an exception would be a behaviour change. Options: (a) leave as is, (b) throw
-`ArgumentException` for anything but 12 or 13 digits, (c) only reject a wrong check digit.
+## Owner decision applied
+**D16 – EAN-13 input validation** (decided 2026-12-17: reject invalid numbers). `BarcodeEAN` now draws only 12 digits
+(check digit computed) or 13 digits with the correct check digit; letters, other lengths, non-ASCII digits and a wrong
+check digit throw `ArgumentException` when the barcode is drawn. Before, such input became a different but scannable
+product code.
 
 ## Recommendations
 1. Hosts converting untrusted HTML should run conversions with a time limit and catch the exceptions above.
@@ -62,6 +63,6 @@ validate either, so throwing an exception would be a behaviour change. Options: 
 3. Run the unit tests once on .NET Framework / Windows (IIS) and re-scan the DLL with Veracode.
 
 ## Where to resume
-The audit is complete for this round. Natural next steps, in order of value: decide D16; fix D24 (cache parsed
+The audit is complete for this round. Natural next steps, in order of value: fix D24 (cache parsed
 `:not()/:is()/:has()` arguments); a soak test under a real web server; CFF/CFF2 font fuzzing; a per-document sum
 limit for decoded streams (iText has one).

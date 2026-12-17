@@ -727,11 +727,15 @@ C("ean_invalid_render", () =>
     var res = new List<string>();
     foreach (var s in new[] { "abcdefghijkl", "12345", "12345678901234567", "1234567890123" })
     {
-        var ms = new MemoryStream();
-        using (var pdf = new PdfDocument(new PdfWriter(ms)))
-        { var b = new BarcodeEAN(pdf); b.SetCode(s); var x = b.CreateFormXObject(null, null, pdf); var c = new PdfCanvas(pdf.AddNewPage()); c.AddXObjectAt(x, 10, 10); }
-        File.WriteAllBytes(Path.Combine(Out, "ean_" + s + ".pdf"), ms.ToArray());
-        res.Add(s + " rendered");
+        // D16: invalid numbers must be refused, never drawn as a different valid-looking code
+        try
+        {
+            var ms = new MemoryStream();
+            using (var pdf = new PdfDocument(new PdfWriter(ms)))
+            { var b = new BarcodeEAN(pdf); b.SetCode(s); var x = b.CreateFormXObject(null, null, pdf); var c = new PdfCanvas(pdf.AddNewPage()); c.AddXObjectAt(x, 10, 10); }
+            throw new Exception("invalid EAN-13 rendered: " + s);
+        }
+        catch (ArgumentException) { res.Add(s + " refused"); }
     }
     return string.Join(",", res);
 });

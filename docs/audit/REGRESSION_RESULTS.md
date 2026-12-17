@@ -3,13 +3,16 @@
 | Check | Command | Result |
 |---|---|---|
 | Build | `dotnet build` | 0 warnings, 0 errors |
-| Unit tests | `dotnet run --project tests/AIAPdfEngine.Tests` | **138 passed, 0 failed** (121 existing + 17 new "Audit: …" tests) |
-| New tests on the old code | the 17 audit tests copied into a worktree of `main` | 16 fail, time out or crash the test process ("Stack overflow"); the font-registry race test is probabilistic and passes on old code too (D12) |
+| Unit tests | `dotnet run --project tests/AIAPdfEngine.Tests` | **139 passed, 0 failed** (121 existing + 18 new "Audit: …" tests) |
+| New tests on the old code | the first 17 audit tests copied into a worktree of `main` | 16 fail, time out or crash the test process ("Stack overflow"); the font-registry race test is probabilistic and passes on old code too (D12) |
 | Public API | reflection dump of every public type and member, `main` vs branch | identical (1 726 lines) – no rename, signature or namespace change |
 | Samples | `dotnet run --project samples/AIAPdfEngine.Demo` + `qpdf --check` | all 18 samples written, every PDF passes qpdf (encrypted ones with their passwords) |
 | Sample rendering | every page at 40 dpi (`pdftoppm`), `main` vs branch | 62 of 62 pages pixel-identical (3 more encrypted pages rendered on the branch only) |
 | Letters vs iText7 | `dotnet run --project tools/PdfCompare` (33 templates, real production fonts) | SUMMARY table and every finding identical to the run before the audit (`Letters-comparison_20261217_080221` vs `_133046`) |
 | Adversarial harness | `T=120 tools/AuditHarness/run.sh` (149 cases, own process each, 2 GB heap limit) | **144 OK, 5 expected exceptions, 0 CRASH, 0 TIMEOUT** |
+
+Sample 09 (barcodes): the valid EAN-13 still decodes as 5901234123457 (zxing-cpp), page pixel-identical to `main`.
+The EAN test (18th) checks input the old code rendered as a different code (harness `ean_invalid_render` printed "rendered").
 
 ## Harness: the 5 expected exceptions
 | Case | Exception | Why it is correct |
