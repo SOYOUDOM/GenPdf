@@ -607,7 +607,7 @@ internal static partial class LayoutEngine
         PdfFont? current = null;
         for (int i = 0; i < text.Length; i++)
         {
-            int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? char.ConvertToUtf32(text[i], text[i + 1]) : text[i];
+            int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? char.ConvertToUtf32(text[i], text[i + 1]) : text[i];
             int len = cp > 0xFFFF ? 2 : 1;
             // combining marks and Khmer signs stay with their base character's font
             bool attach = current != null && (NetCompat.GetUnicodeCategory(cp) is System.Globalization.UnicodeCategory.NonSpacingMark
@@ -636,7 +636,9 @@ internal static partial class LayoutEngine
         return n;
     }
 
-    internal static List<Run> BuildRuns(Paragraph p, Ctx pc, float avail)
+    /// <param name="widthsOnly">Only the widths are needed (min/max-content): inline-block heights are not laid out.
+    /// Laying them out here made nested inline-blocks take exponential time.</param>
+    internal static List<Run> BuildRuns(Paragraph p, Ctx pc, float avail, bool widthsOnly = false)
     {
         var runs = new List<Run>();
         foreach (var child in p.Children)
@@ -678,9 +680,9 @@ internal static partial class LayoutEngine
                 {
                     // shrink-to-fit width (CSS 2.1 10.3.9): min(max(min-content, available), max-content); margins included
                     var r = MakeRun(cc, "￼");
-                    var (mi, ma) = Intrinsic(ib.Box, cc.Child(ib.Box));
+                    var (mi, ma) = BoxIntrinsic(ib, cc);
                     float w = Math.Min(Math.Max(mi, avail), ma);
-                    r.Box = ib; r.BoxCtx = cc; r.ImgW = w; r.ImgH = Height(LayoutBlock(ib.Box, cc, 0, w));
+                    r.Box = ib; r.BoxCtx = cc; r.ImgW = w; r.ImgH = widthsOnly ? 0 : BoxHeight(ib, cc, w);
                     r.Rise -= ib.Baseline;
                     r.ImgVAlign = cc.Own(Property.VERTICAL_ALIGNMENT) as VerticalAlignment?;
                     runs.Add(r);
@@ -689,6 +691,24 @@ internal static partial class LayoutEngine
             }
         }
         return runs;
+    }
+
+    /// <summary>Min/max-content of an inline-block (cached per layout pass).</summary>
+    private static (float min, float max) BoxIntrinsic(InlineBox ib, Ctx cc)
+    {
+        if (ib.Intrinsic is { } v && ReferenceEquals(ib.IntrinsicProbe, cc.Probe) && ib.IntrinsicLimit == cc.OverflowLimit) return v;
+        var r = Intrinsic(ib.Box, cc.Child(ib.Box));
+        ib.Intrinsic = r; ib.IntrinsicProbe = cc.Probe; ib.IntrinsicLimit = cc.OverflowLimit;
+        return r;
+    }
+
+    /// <summary>Height of an inline-block laid out at the given width (cached per width and layout pass).</summary>
+    private static float BoxHeight(InlineBox ib, Ctx cc, float w)
+    {
+        if (ib.MeasuredW == w && ReferenceEquals(ib.MeasuredProbe, cc.Probe) && ib.MeasuredLimit == cc.OverflowLimit) return ib.MeasuredH;
+        float h = Height(LayoutBlock(ib.Box, cc, 0, w));
+        ib.MeasuredW = w; ib.MeasuredH = h; ib.MeasuredProbe = cc.Probe; ib.MeasuredLimit = cc.OverflowLimit;
+        return h;
     }
 
     internal sealed class Atom
@@ -1198,7 +1218,7 @@ internal static partial class LayoutEngine
     /// <summary>Widest unbreakable word and longest hard line of the paragraph's text.</summary>
     private static (float min, float max) TextWidths(Paragraph p, Ctx c)
     {
-        var runs = BuildRuns(p, c, 100000);
+        var runs = BuildRuns(p, c, 100000, widthsOnly: true);
         var atoms = Tokenize(runs);
         // white space at the end of a line is removed (CSS Text 4.1.3), so it does not count for the max-content width
         float best = 0, cur = 0, trail = 0;
@@ -1382,7 +1402,7 @@ internal static partial class LayoutEngine
                 _ => "•"
             };
             symbols.Add((text, sym is Text st ? ic.Child(st) : ic));
-            n++;
+            if (n < int.MaxValue) n++; // saturate like browsers instead of wrapping to negative numbers
         }
         var symRuns = symbols.Select(s => SplitByFontCoverage(MakeRun(s.ctx, s.text), s.ctx).First()).ToList();
         // a symbol the font cannot show (e.g. a bullet in a Khmer font) uses the first fallback font that can

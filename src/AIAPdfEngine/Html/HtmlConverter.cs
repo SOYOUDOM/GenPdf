@@ -403,8 +403,18 @@ internal sealed partial class HtmlBuilder
         }
         if (_props.ExtraCss != null) AddStyleSheet(_props.ExtraCss, _baseDir);
         _resolver = new StyleResolver(_sheets, _props.PdfHtml);
+        var (size0, m0) = (PageSize, new[] { MarginTop, MarginRight, MarginBottom, MarginLeft });
         ApplyPageRules();
         ApplyPageBox();
+        if (!_props.PdfHtml && (PageSize.GetWidth() - MarginLeft - MarginRight <= 0 || PageSize.GetHeight() - MarginTop - MarginBottom <= 0))
+        {
+            // Chrome ignores @page size, margins and padding that leave no page area (e.g. margin: 200mm on A4)
+            PageSize = size0;
+            (MarginTop, MarginRight, MarginBottom, MarginLeft) = (m0[0], m0[1], m0[2], m0[3]);
+            Array.Clear(_pagePadding, 0, 4);
+            for (int i = 0; i < 4; i++) _firstMargin[i] = _firstPadding[i] = float.NaN;
+            ApplyPageBox();
+        }
         SetViewport(PageSize, MarginTop, MarginRight, MarginBottom, MarginLeft);
         // every element's style is resolved before generated content is inserted (:first-child etc. see the source tree)
         foreach (var n in root.Descendants().ToList()) if (!n.IsText) Style(n);
@@ -430,6 +440,7 @@ internal sealed partial class HtmlBuilder
     /// </summary>
     private void GenerateContent(HtmlNode parent)
     {
+        StackGuard.Check();
         var created = new List<string>();
         foreach (var child in parent.Children.ToList())
         {
@@ -440,13 +451,13 @@ internal sealed partial class HtmlBuilder
             foreach (var (name, v) in CounterList(st.Get("counter-reset"), 0)) { Counter(name).Add(v); created.Add(name); }
             if (child.Tag is "ol" or "ul" or "menu" or "dir" && !(st.Get("counter-reset") ?? "").Contains("list-item"))
             {
-                int start = int.TryParse(child.Attr("start"), out var sv) ? sv - 1 : 0;
+                int start = int.TryParse(child.Attr("start"), out var sv) ? Saturate(sv - 1L) : 0;
                 Counter("list-item").Add(start); created.Add("list-item");
             }
             foreach (var (name, v) in CounterList(st.Get("counter-set"), 0)) { var c = Counter(name); if (c.Count == 0) { c.Add(0); created.Add(name); } c[^1] = v; }
             var inc = CounterList(st.Get("counter-increment"), 1).ToList();
             if (st.Display == "list-item" && !inc.Any(x => x.name == "list-item")) inc.Add(("list-item", 1));
-            foreach (var (name, v) in inc) { var c = Counter(name); if (c.Count == 0) { c.Add(0); created.Add(name); } c[^1] += v; }
+            foreach (var (name, v) in inc) { var c = Counter(name); if (c.Count == 0) { c.Add(0); created.Add(name); } c[^1] = Saturate((long)c[^1] + v); }
 
             bool pseudo = !NoPseudo.Contains(child.Tag);
             if (pseudo) InsertPseudo(child, st, "before");
@@ -455,6 +466,9 @@ internal sealed partial class HtmlBuilder
         }
         foreach (var name in created) { var c = Counter(name); if (c.Count > 0) c.RemoveAt(c.Count - 1); }
     }
+
+    /// <summary>Counter arithmetic clamps to the int range like Chrome (no wrap-around to negative numbers).</summary>
+    private static int Saturate(long v) => (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, v));
 
     private List<int> Counter(string name)
     {
@@ -922,8 +936,8 @@ internal sealed partial class HtmlBuilder
         "upper-roman" => List.Number(ListNumberingType.ROMAN_UPPER, v),
         "lower-alpha" or "lower-latin" => List.Number(ListNumberingType.ENGLISH_LOWER, v),
         "upper-alpha" or "upper-latin" => List.Number(ListNumberingType.ENGLISH_UPPER, v),
-        "khmer" => new string(v.ToString().Select(c => (char)('០' + (c - '0'))).ToArray()),
-        _ => v.ToString()
+        "khmer" => new string(v.ToString(CultureInfo.InvariantCulture).Select(c => c == '-' ? '-' : (char)('០' + (c - '0'))).ToArray()),
+        _ => v.ToString(CultureInfo.InvariantCulture)
     };
 
     // ===================================================================== styles
@@ -1100,6 +1114,7 @@ internal sealed partial class HtmlBuilder
     /// <summary>Converts the children of <paramref name="parent"/> into block elements.</summary>
     private List<IBlockElement> Blocks(HtmlNode parent, ComputedStyle parentStyle, float avail, bool collapseMargins = true)
     {
+        StackGuard.Check();
         var result = new List<IBlockElement>();
         InlineCtx? inline = null;
         var savedSink = _floatSink;
@@ -1179,6 +1194,7 @@ internal sealed partial class HtmlBuilder
 
     private List<IBlockElement>? Block(HtmlNode n, ComputedStyle st, float avail)
     {
+        StackGuard.Check();
         float inner = InnerWidth(st, avail);
         switch (n.Tag)
         {
@@ -1461,7 +1477,7 @@ internal sealed partial class HtmlBuilder
         List<PdfFont>? extra = null;
         for (int i = 0; i < text.Length; i++)
         {
-            int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length ? char.ConvertToUtf32(text[i], text[++i]) : text[i];
+            int cp = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? char.ConvertToUtf32(text[i], text[++i]) : text[i];
             if (cp < 0x21 || cp is 0xA0 or 0xAD || cp >= 0x200B && cp <= 0x200F || cp is 0x2060 or 0xFEFF || cp >= 0xFE00 && cp <= 0xFE0F) continue;
             if (font.ContainsGlyph(cp) || fallbacks.Any(f => f.ContainsGlyph(cp)) || extra != null && extra.Any(f => f.ContainsGlyph(cp))) continue;
             if (_fonts.LastResort(cp, bold) is { } lr) (extra ??= new List<PdfFont>()).Add(lr);

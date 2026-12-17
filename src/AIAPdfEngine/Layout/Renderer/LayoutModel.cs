@@ -581,7 +581,10 @@ internal sealed class Paginator
     /// Orphans/widows: when the remaining lines of a paragraph do not fit, choose the line that starts the next page so
     /// that at least <c>Orphans</c> lines stay here and <c>Widows</c> lines move on; else move the whole rest.
     /// </summary>
-    private void PlanLines(LineGroup g, int start)
+    /// <param name="afterBreak">true when called right after its own page break: the lines then start here whatever
+    /// room is left (a margin carried over to the new page can leave less room than the orphans need; breaking again
+    /// would never end).</param>
+    private void PlanLines(LineGroup g, int start, bool afterBreak = false)
     {
         float avail = Room + 0.01f, used = 0;
         int fit = 0, rest = g.Lines.Count - start;
@@ -589,12 +592,12 @@ internal sealed class Paginator
         if (fit >= rest) return;
         int keep = fit;
         if (rest - keep < g.Widows && fit - (rest - g.Widows) <= g.MaxMove) keep = rest - g.Widows;
-        if (keep < g.Orphans) keep = AtTop ? fit : 0;
+        if (keep < g.Orphans) keep = AtTop || afterBreak ? fit : 0;
         if (keep <= 0)
         {
-            if (AtTop) return;
+            if (AtTop || afterBreak) return;
             Break(null, false);
-            PlanLines(g, start);
+            PlanLines(g, start, afterBreak: true);
             return;
         }
         _breakBefore = g.Lines[start + keep];

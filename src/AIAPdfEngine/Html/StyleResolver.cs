@@ -25,13 +25,18 @@ public sealed class ComputedStyle
     private string? Get(string prop, int depth)
     {
         bool inherited = InheritedProps.Contains(prop) || prop.StartsWith("--");
-        if (Specified.TryGetValue(prop, out var v))
+        // Walks up the ancestors in a loop (not recursively), so deep documents need no stack per level.
+        for (var s = this; s != null; s = s.Parent)
         {
-            if (v == "inherit" || (v == "unset" && inherited)) return Parent?.Get(prop, depth);
-            if (v == "initial" || v == "unset") return null;
-            return v.Contains("var(") && depth < 10 ? ResolveVars(v, depth) : v;
+            if (s.Specified.TryGetValue(prop, out var v))
+            {
+                if (v == "inherit" || (v == "unset" && inherited)) continue;
+                if (v == "initial" || v == "unset") return null;
+                return v.Contains("var(") && depth < 10 ? s.ResolveVars(v, depth) : v;
+            }
+            if (!inherited) return null;
         }
-        return inherited ? Parent?.Get(prop, depth) : null;
+        return null;
     }
 
     internal string? SubstituteVars(string v) => ResolveVars(v, 0);

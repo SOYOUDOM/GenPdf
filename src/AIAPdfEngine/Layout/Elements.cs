@@ -159,16 +159,18 @@ public class List : BlockElement<List>
     public List SetPostSymbolText(string text) { PostSymbol = text; return this; }
     public List SetListSymbolAlignment(HorizontalAlignment a) { SymbolAlignment = a; return this; }
 
+    // CSS Counter Styles 3: roman numerals exist for 1-3999 and alphabetic styles for 1 and up; other values use the
+    // fallback style, decimal (without it, a huge counter printed thousands of "M"s and 0 printed nothing)
     internal static string Number(ListNumberingType t, int n) => t switch
     {
-        ListNumberingType.DECIMAL_LEADING_ZERO => n.ToString("00"),
-        ListNumberingType.ROMAN_LOWER => Roman(n).ToLowerInvariant(),
-        ListNumberingType.ROMAN_UPPER => Roman(n),
-        ListNumberingType.ENGLISH_LOWER => Alpha(n, 'a'),
-        ListNumberingType.ENGLISH_UPPER => Alpha(n, 'A'),
-        ListNumberingType.GREEK_LOWER => Greek(n, 'α'),
-        ListNumberingType.GREEK_UPPER => Greek(n, 'Α'),
-        _ => n.ToString()
+        ListNumberingType.DECIMAL_LEADING_ZERO => n.ToString("00", System.Globalization.CultureInfo.InvariantCulture),
+        ListNumberingType.ROMAN_LOWER when n is >= 1 and <= 3999 => Roman(n).ToLowerInvariant(),
+        ListNumberingType.ROMAN_UPPER when n is >= 1 and <= 3999 => Roman(n),
+        ListNumberingType.ENGLISH_LOWER when n >= 1 => Alpha(n, 'a'),
+        ListNumberingType.ENGLISH_UPPER when n >= 1 => Alpha(n, 'A'),
+        ListNumberingType.GREEK_LOWER when n >= 1 => Greek(n, 'α'),
+        ListNumberingType.GREEK_UPPER when n >= 1 => Greek(n, 'Α'),
+        _ => n.ToString(System.Globalization.CultureInfo.InvariantCulture)
     };
 
     private static string Roman(int n)
@@ -203,6 +205,15 @@ internal sealed class InlineBox : AbstractElement<InlineBox>, ILeafElement
     internal readonly IBlockElement Box;
     /// <summary>Distance of the box's baseline above its bottom edge (0: the bottom sits on the line's baseline).</summary>
     internal float Baseline;
+    /// <summary>Last measured height: (width, measuring pass, overflow limit) → height. A paragraph is laid out more than
+    /// once (measure, then draw), so without it nested inline-blocks re-measured their whole subtree at every level.</summary>
+    internal float MeasuredW = float.NaN, MeasuredH;
+    internal object? MeasuredProbe;
+    internal float? MeasuredLimit;
+    /// <summary>Min/max-content of the box, cached per layout pass (same reason).</summary>
+    internal (float min, float max)? Intrinsic;
+    internal object? IntrinsicProbe;
+    internal float? IntrinsicLimit;
     public InlineBox(IBlockElement box) { Box = box; }
 }
 

@@ -46,6 +46,18 @@ public sealed class TrueTypeFont
     /// <summary>Parses a .ttf/.otf/.woff/.woff2 font, or face <paramref name="ttcIndex"/> of a TrueType/OpenType collection (.ttc).</summary>
     public TrueTypeFont(byte[] data, int ttcIndex)
     {
+        Data = data; // replaced by the sfnt data in Parse
+        try { Parse(data, ttcIndex); }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException and not ArgumentOutOfRangeException { ParamName: nameof(ttcIndex) }
+                                      or OverflowException or KeyNotFoundException)
+        {
+            // a table offset or length points outside the file: corrupt or hostile data
+            throw new InvalidDataException("Corrupt font file: " + e.Message, e);
+        }
+    }
+
+    private void Parse(byte[] data, int ttcIndex)
+    {
         data = WoffDecoder.ToSfnt(data); // WOFF / WOFF2 web fonts
         int baseOffset = 0;
         if (data.Length > 12 && Encoding.ASCII.GetString(data, 0, 4) == "ttcf")
@@ -63,7 +75,7 @@ public sealed class TrueTypeFont
         {
             int rec = baseOffset + 12 + i * 16;
             string tag = Encoding.ASCII.GetString(data, rec, 4);
-            _tables[tag] = ((int)U32(data, rec + 8), (int)U32(data, rec + 12));
+            _tables[tag] = CheckedTable(tag, U32(data, rec + 8), U32(data, rec + 12), data.Length);
         }
         if (baseOffset != 0)
         {
@@ -72,11 +84,20 @@ public sealed class TrueTypeFont
             for (int i = 0; i < numTables; i++)
             {
                 int rec = 12 + i * 16;
-                _tables[Encoding.ASCII.GetString(Data, rec, 4)] = ((int)U32(Data, rec + 8), (int)U32(Data, rec + 12));
+                string tag = Encoding.ASCII.GetString(Data, rec, 4);
+                _tables[tag] = CheckedTable(tag, U32(Data, rec + 8), U32(Data, rec + 12), Data.Length);
             }
         }
         IsCff = _tables.ContainsKey("CFF ");
         ParseHead(); ParseHhea(); ParseMaxp(); ParseHmtx(); ParseCmap(); ParsePost(); ParseOs2(); ParseName();
+    }
+
+    /// <summary>A table record whose offset lies outside the file is corrupt (OTS, which Chrome runs on every web
+    /// font, rejects it); a length running past the end is cut at the end of the file.</summary>
+    private static (int offset, int length) CheckedTable(string tag, uint offset, uint length, int fileLength)
+    {
+        if (offset > (uint)fileLength) throw new InvalidDataException($"Corrupt font file: table '{tag}' lies outside the file.");
+        return ((int)offset, (int)Math.Min(length, (uint)fileLength - offset));
     }
 
     private static int U16(byte[] d, int o) => (d[o] << 8) | d[o + 1];
@@ -93,6 +114,7 @@ public sealed class TrueTypeFont
         int o = Table("head");
         if (o < 0) throw new InvalidDataException("Missing head table.");
         UnitsPerEm = U16(Data, o + 18);
+        if (UnitsPerEm == 0) throw new InvalidDataException("Invalid font: unitsPerEm is 0."); // every metric divides by it
         BBox = new[] { Scale(S16(Data, o + 36)), Scale(S16(Data, o + 38)), Scale(S16(Data, o + 40)), Scale(S16(Data, o + 42)) };
         _indexToLocFormat = S16(Data, o + 50);
         if ((U16(Data, o + 44) & 2) != 0) StyleItalic = true;
@@ -270,6 +292,15 @@ public sealed class TrueTypeFont
     /// <summary>Subset whose glyph outlines are grown by <paramref name="embolden"/> font units on each side
     /// (synthetic bold, <see cref="GlyphEmbolden"/>); 0 = the original outlines. An emboldened font has no hinting.</summary>
     internal byte[] Subset(HashSet<int> usedGlyphs, double embolden)
+    {
+        try { return SubsetCore(usedGlyphs, embolden); }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or OverflowException)
+        {
+            throw new InvalidDataException("Corrupt font file (glyph data outside its table): " + e.Message, e);
+        }
+    }
+
+    private byte[] SubsetCore(HashSet<int> usedGlyphs, double embolden)
     {
         if (IsCff || Table("glyf") < 0 || Table("loca") < 0) return Data;
         int locaO = Table("loca"), glyfO = Table("glyf");

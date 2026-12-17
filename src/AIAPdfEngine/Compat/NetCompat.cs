@@ -175,3 +175,15 @@ internal static class NetCompatExtensions
         return t.TransformFinalBlock(data, 0, data.Length);
     }
 }
+
+/// <summary>
+/// Stack check for the recursive parts of the library (HTML tree, layout, PDF objects). Hosts like IIS run requests on
+/// threads with only 256–512 KB of stack; a stack overflow there ends the whole process and cannot be caught. Calling
+/// <see cref="Check"/> at the top of a recursive method turns that into a catchable
+/// <see cref="InsufficientExecutionStackException"/> when the remaining stack gets low (.NET's own guard, as used by
+/// Roslyn and System.Text.Json).
+/// </summary>
+internal static class StackGuard
+{
+    public static void Check() => System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+}

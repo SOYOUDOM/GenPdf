@@ -45,6 +45,10 @@ public class PdfDocument : IDisposable
         _reader = reader;
         _writer = writer;
         reader.Load();
+        // iText: stamping an encrypted file needs its owner password (or SetUnethicalReading(true)); otherwise the
+        // user password alone would yield a copy with the protection removed
+        if (writer != null && reader.IsEncrypted() && !reader.IsOpenedWithFullPermission())
+            throw new Exceptions.BadPasswordException("PdfReader is not opened with owner password");
         _catalog = reader.Catalog;
         _pagesRoot = new PdfDictionary().MakeIndirect();
         _pagesRoot.Put(PdfName.Type, PdfName.Pages);

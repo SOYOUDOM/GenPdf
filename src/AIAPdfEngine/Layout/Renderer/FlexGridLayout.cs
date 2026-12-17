@@ -126,10 +126,6 @@ internal static partial class LayoutEngine
         {
             var line = lines[li];
             ResolveFlexible(line, iw - gap * (line.Count - 1), grow: line.Sum(b => b.Hyp) + gap * (line.Count - 1) <= iw);
-            // heights do not depend on x: measure, then place every item once at its final position
-            foreach (var b in line) b.H = Height(LayoutItem(b.It.El, c, ix, b.Size, mainSize: true));
-            float lineH = line.Max(b => b.H);
-            if (lines.Count == 1 && definite != null) lineH = Math.Max(lineH, definite.Value);
             // main axis: auto margins take the free space first, else justify-content
             float free = iw - line.Sum(b => b.Size) - gap * (line.Count - 1);
             int autos = line.Sum(b => (b.It.AutoStart ? 1 : 0) + (b.It.AutoEnd ? 1 : 0));
@@ -143,17 +139,30 @@ internal static partial class LayoutEngine
                 (pos, between) = Justify(j, free, line.Count, gap);
             }
             float autoShare = free > 0 && autos > 0 ? free / autos : 0;
-            var placed = new List<(List<LItem>, float)>();
+            // The main-axis positions do not depend on the heights: lay every item out once at its final position,
+            // then again only when align-items: stretch makes it taller than its content. (Laying each item out
+            // twice – to measure, then to place – doubled the work per nesting level: nested flex boxes took
+            // exponential time.)
+            var laid = new List<(FlexBox b, float x, List<LItem> items)>();
             foreach (var b in order)
             {
                 if (b.It.AutoStart) pos += autoShare;
-                // align-items: stretch (the default) makes the item as tall as the line
-                bool stretch = Stretches(b.It.AlignSelf, f.AlignItems, b.It.El) && b.H < lineH - 0.01f;
-                var items = LayoutItem(b.It.El, c, ix + pos, b.Size, stretch ? lineH : null, mainSize: true);
-                float dy = AlignOffset(b.It.AlignSelf ?? f.AlignItems, lineH - Height(items));
-                placed.Add((items, dy));
+                var items = LayoutItem(b.It.El, c, ix + pos, b.Size, mainSize: true);
+                b.H = Height(items);
+                laid.Add((b, ix + pos, items));
                 pos += b.Size + between;
                 if (b.It.AutoEnd) pos += autoShare;
+            }
+            float lineH = line.Max(b => b.H);
+            if (lines.Count == 1 && definite != null) lineH = Math.Max(lineH, definite.Value);
+            var placed = new List<(List<LItem>, float)>();
+            foreach (var (b, bx, first) in laid)
+            {
+                // align-items: stretch (the default) makes the item as tall as the line
+                bool stretch = Stretches(b.It.AlignSelf, f.AlignItems, b.It.El) && b.H < lineH - 0.01f;
+                var items = stretch ? LayoutItem(b.It.El, c, bx, b.Size, lineH, mainSize: true) : first;
+                float dy = AlignOffset(b.It.AlignSelf ?? f.AlignItems, lineH - Height(items));
+                placed.Add((items, dy));
             }
             if (li > 0 && f.RowGap > 0) res.Add(LRow.Space(f.RowGap));
             res.Add(BoxesRow(lineH, placed));

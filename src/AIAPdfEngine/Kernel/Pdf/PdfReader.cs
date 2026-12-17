@@ -39,6 +39,10 @@ public class PdfReader : IDisposable
     public PdfReader(Stream s, ReaderProperties? props = null) : this(ReadAll(s), props) { }
     public PdfReader(byte[] data, ReaderProperties? props = null) { _data = data; _props = props ?? new ReaderProperties(); }
 
+    /// <summary>Per-stream decode limit, as in iText's MemoryLimitsAwareHandler: 100 × the file size, at least
+    /// int.MaxValue / 100 (about 21 MB), at most the largest byte array.</summary>
+    internal long MaxDecodedStreamLength => Math.Min(0x7FFFFFC7L, Math.Max(int.MaxValue / 100, (long)_data.Length * 100));
+
     /// <summary>
     /// iText compatibility: allows reading documents whose owner password restricts permissions. AIAPdfEngine never
     /// enforces permission flags when reading (a document that opens with the user password is always readable), so this
@@ -321,7 +325,7 @@ public class PdfReader : IDisposable
                     length = end - start;
                     while (length > 0 && (_data[start + length - 1] == '\n' || _data[start + length - 1] == '\r')) length--;
                 }
-                var stream = new PdfStream();
+                var stream = new PdfStream { MaxDecodedLength = MaxDecodedStreamLength };
                 foreach (var kv in dict.EntrySet()) stream.Put(kv.Key, kv.Value);
                 stream.SetEncodedBytes(_data.SubArray(start, length));
                 obj = stream;

@@ -230,7 +230,7 @@ public static class CssParser
             foreach (var sel in SplitTopLevel(selectorText, ','))
             {
                 var s = CssSelector.Parse(sel.Trim());
-                if (s != null) sheet.Rules.Add(new CssRule { Selector = s, Declarations = decls, Order = _order++ });
+                if (s != null) sheet.Rules.Add(new CssRule { Selector = s, Declarations = decls, Order = System.Threading.Interlocked.Increment(ref _order) });
             }
             i = close + 1;
         }
@@ -429,28 +429,41 @@ public sealed class CssSelector
         return s[st..i];
     }
 
-    public bool Matches(HtmlNode node) => MatchFrom(node, _parts.Count - 1);
+    public bool Matches(HtmlNode node) => MatchFrom(node, _parts.Count - 1) == Match.Yes;
 
-    private bool MatchFrom(HtmlNode node, int idx)
+    /// <summary>Result of matching the selector's left part (WebKit/Blink SelectorChecker): besides a plain miss,
+    /// "no ancestor can match" and "no previous sibling can match" stop the search early, so descendant chains
+    /// are linear instead of exponential (e.g. "div div div … div" on a deep tree).</summary>
+    private enum Match { Yes, FailsLocally, FailsAllSiblings, FailsCompletely }
+
+    private Match MatchFrom(HtmlNode node, int idx)
     {
-        if (!MatchCompound(node, _parts[idx])) return false;
-        if (idx == 0) return true;
+        if (!MatchCompound(node, _parts[idx])) return Match.FailsLocally;
+        if (idx == 0) return Match.Yes;
         char comb = _parts[idx].Combinator;
         switch (comb)
         {
             case '>':
-                return node.Parent != null && node.Parent.Tag != "#document" && MatchFrom(node.Parent, idx - 1);
+                return node.Parent != null && node.Parent.Tag != "#document" ? MatchFrom(node.Parent, idx - 1) : Match.FailsCompletely;
             case '+':
             {
                 var prev = PrevElement(node);
-                return prev != null && MatchFrom(prev, idx - 1);
+                return prev != null ? MatchFrom(prev, idx - 1) : Match.FailsAllSiblings;
             }
             case '~':
-                for (var prev = PrevElement(node); prev != null; prev = PrevElement(prev)) if (MatchFrom(prev, idx - 1)) return true;
-                return false;
+                for (var prev = PrevElement(node); prev != null; prev = PrevElement(prev))
+                {
+                    var r = MatchFrom(prev, idx - 1);
+                    if (r is Match.Yes or Match.FailsAllSiblings or Match.FailsCompletely) return r;
+                }
+                return Match.FailsAllSiblings;
             default:
-                for (var p = node.Parent; p != null && p.Tag != "#document"; p = p.Parent) if (MatchFrom(p, idx - 1)) return true;
-                return false;
+                for (var p = node.Parent; p != null && p.Tag != "#document"; p = p.Parent)
+                {
+                    var r = MatchFrom(p, idx - 1);
+                    if (r is Match.Yes or Match.FailsCompletely) return r;
+                }
+                return Match.FailsCompletely;
         }
     }
 

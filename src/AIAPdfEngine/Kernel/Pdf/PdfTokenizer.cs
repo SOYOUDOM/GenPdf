@@ -48,9 +48,23 @@ internal sealed class PdfTokenizer
     }
 
     /// <summary>Parses the next object. Returns null at end of data. Keywords are returned as <see cref="PdfKeyword"/>.</summary>
+    /// <summary>Deepest array/dictionary nesting accepted. Deeper input is malformed or hostile (each level recurses,
+    /// and a stack overflow would kill the process); real files nest a few levels. pdf.js and qpdf use similar limits.</summary>
+    internal const int MaxNesting = 1000;
+    private int _depth;
+
     public PdfObject? ReadObject(bool allowRefs = true)
     {
         int c = Peek();
+        if ((c == '[' || (c == '<' && Pos + 1 < _d.Length && _d[Pos + 1] == '<')) && _depth >= MaxNesting)
+            throw new InvalidDataException($"PDF object nesting deeper than {MaxNesting} levels at offset {Pos}.");
+        _depth++;
+        try { return ReadObjectCore(c, allowRefs); }
+        finally { _depth--; }
+    }
+
+    private PdfObject? ReadObjectCore(int c, bool allowRefs)
+    {
         if (c < 0) return null;
         switch (c)
         {

@@ -42,6 +42,7 @@ tools/html-compare.sh file.html [font.ttf ...]   # AIAPdfEngine vs Chrome print-
 tools/template-check/check.sh templatesDir fontsDir   # every template: pdfHTML | Chrome mode | Chrome, page counts + word-position score (see its README)
 tools/shaping/compare.sh font.ttf ...    # Khmer shaping vs HarfBuzz (needs: pip install uharfbuzz)
 dotnet run --project tools/PdfCompare        # ALL letter templates vs iText7 -> Letter-Comparison/Letters-comparison_<time>/ (fonts: assets/letters/fonts, git-ignored; never edit the templates)
+tools/AuditHarness/run.sh [case ...]         # adversarial cases (bombs, deep nesting, fuzzing, small stacks), each in its own process with a timeout; see docs/audit/
 ```
 Tests are a plain console app (`tests/AIAPdfEngine.Tests/Program.cs`) with a tiny `Test(name, () => ...)` / `Assert(...)` helper –
 no test framework package. Add new tests there.
@@ -225,6 +226,20 @@ no test framework package. Add new tests there.
   Compare with `tools/html-compare.sh` and compare **baselines** (pdfminer `matrix[5]`), not pdftotext boxes: Chrome embeds
   Liberation fonts where we use the standard 14, so glyph boxes differ although baselines match. Chrome in this container
   maps "Helvetica Neue" to Inter (fontconfig) – Windows Chrome falls back to Arial like AIAPdfEngine.
+
+## Robustness limits (security audit, docs/audit/) – keep them
+Hostile or broken input must end in a catchable exception, never a process crash, a hang or memory exhaustion:
+- PDF objects nest at most `PdfTokenizer.MaxNesting` (1000) levels; streams read from a file decode to at most
+  max(int.MaxValue/100, 100 × file size) bytes (`PdfReader.MaxDecodedStreamLength`, Flate/LZW/A85/RL) → `PdfException`.
+- HTML trees are capped at Blink's depth 512 (`HtmlParser.MaxTreeDepth`); recursive builder methods call
+  `StackGuard.Check()` (`RuntimeHelpers.EnsureSufficientExecutionStack`) so small request stacks (IIS 256/512 KB) throw
+  `InsufficientExecutionStackException`. Add `StackGuard.Check()` to any new recursive method over the tree.
+- Never lay out the same subtree twice per level: flex lines lay items out once at their final x (again only to
+  stretch), width measurement never lays out inline-blocks, inline-block size is cached per pass. Nested
+  layouts must stay polynomial (test "Audit: nested flex boxes and inline-blocks…").
+- Selector matching uses Blink's fail-states (linear); SVG draws at most 200 000 element instances; GSUB/GPOS parsing has
+  a 4 M entry budget (corrupt tables are dropped like HarfBuzz); image/font headers are validated → `InvalidDataException`.
+- `LocalResourceRetriever` never follows symbolic links/junctions; stamping an encrypted file needs the owner password.
 
 ## Shaping engine – lessons that must not regress
 The Khmer shaper is a port of HarfBuzz `hb-ot-shaper-khmer` and matched HarfBuzz 11 with **0 differences** on 8 fonts

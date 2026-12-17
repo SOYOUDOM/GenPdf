@@ -165,9 +165,25 @@ internal sealed class LayoutTable
 
     private LayoutTable(byte[] data, bool gpos) { _r = new OtReader(data); IsGpos = gpos; }
 
+    /// <summary>How many context rules and rule entries the table may still produce. Counts in a corrupt table can
+    /// multiply to billions of rules (out of memory); real fonts need a small fraction. Exhausted = the table is
+    /// treated as invalid and dropped, like a table that fails HarfBuzz's sanitizer.</summary>
+    private long _budget = 4_000_000;
+
+    private void Charge(int n)
+    {
+        if ((_budget -= n + 1) < 0) throw new InvalidDataException("OpenType layout table is too large or corrupt.");
+    }
+
     public static LayoutTable? Parse(byte[]? data, bool gpos)
     {
         if (data == null || data.Length < 10) return null;
+        try { return ParseTable(data, gpos); }
+        catch (InvalidDataException) { return null; } // corrupt table: no substitutions/positioning (HarfBuzz drops it too)
+    }
+
+    private static LayoutTable? ParseTable(byte[] data, bool gpos)
+    {
         var t = new LayoutTable(data, gpos);
         var r = t._r;
         int scriptList = r.U16(4), featureList = r.U16(6), lookupList = r.U16(8);
@@ -418,8 +434,8 @@ internal sealed class LayoutTable
         var r = _r;
         int fmt = r.U16(o);
         var cs = new ContextSubtable { Format = fmt };
-        (int, int)[] Records(int p, int n) => Enumerable.Range(0, n).Select(i => (r.U16(p + i * 4), r.U16(p + 2 + i * 4))).ToArray();
-        int[] Arr(int p, int n) => Enumerable.Range(0, n).Select(i => r.U16(p + i * 2)).ToArray();
+        (int, int)[] Records(int p, int n) { Charge(n); return Enumerable.Range(0, n).Select(i => (r.U16(p + i * 4), r.U16(p + 2 + i * 4))).ToArray(); }
+        int[] Arr(int p, int n) { Charge(n); return Enumerable.Range(0, n).Select(i => r.U16(p + i * 2)).ToArray(); }
 
         if (fmt == 3)
         {
@@ -470,6 +486,7 @@ internal sealed class LayoutTable
             if (so == 0) { cs.RuleSets[i] = Array.Empty<ContextRule>(); continue; }
             so += o;
             int rc = r.U16(so);
+            Charge(rc);
             var rules = new ContextRule[rc];
             for (int k = 0; k < rc; k++)
             {

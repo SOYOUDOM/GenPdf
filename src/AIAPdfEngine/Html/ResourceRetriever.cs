@@ -16,7 +16,8 @@ public interface IResourceRetriever
 
 /// <summary>
 /// The default retriever: reads local files only, and only inside the allowed folders. Paths that leave them (<c>../</c>,
-/// absolute paths, <c>file:</c> URLs elsewhere) and every non-file URL (http, https, ftp, UNC shares) are refused.
+/// absolute paths, <c>file:</c> URLs elsewhere, symbolic links and junctions) and every non-file URL (http, https, ftp, UNC
+/// shares) are refused.
 /// Without explicit folders the converter allows the base URI folder (the HTML file's folder).
 /// </summary>
 public sealed class LocalResourceRetriever : IResourceRetriever
@@ -88,7 +89,9 @@ public sealed class LocalResourceRetriever : IResourceRetriever
     private static string? Find(IEnumerable<string> entries, string name, StringComparison comparison)
     {
         foreach (var e in entries)
-            if (string.Equals(Path.GetFileName(e), name, comparison)) return e;
+            if (string.Equals(Path.GetFileName(e), name, comparison))
+                // a symbolic link or junction may point outside the allowed folder: never followed
+                return (File.GetAttributes(e) & FileAttributes.ReparsePoint) != 0 ? null : e;
         return null;
     }
 }

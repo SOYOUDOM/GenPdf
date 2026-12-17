@@ -312,7 +312,11 @@ public class PdfStream : PdfDictionary
     public byte[] GetEncodedBytes() => _encoded;
 
     /// <summary>Returns the bytes, decoded through the supported filters when <paramref name="decoded"/> is true.</summary>
-    public byte[] GetBytes(bool decoded = true) => decoded ? Filters.Decode(_encoded, this) : _encoded;
+    public byte[] GetBytes(bool decoded = true) => decoded ? Filters.Decode(_encoded, this, MaxDecodedLength) : _encoded;
+
+    /// <summary>Largest decoded size accepted by <see cref="GetBytes"/> (set by <see cref="PdfReader"/> for streams
+    /// read from a file, like iText's MemoryLimitsAwareHandler); larger output throws instead of exhausting memory.</summary>
+    internal long MaxDecodedLength = long.MaxValue;
 
     internal override void WriteTo(PdfOutput o)
     {

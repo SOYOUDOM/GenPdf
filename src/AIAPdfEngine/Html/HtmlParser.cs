@@ -69,7 +69,7 @@ public static class HtmlParser
         void FlushText()
         {
             if (text.Length == 0) return;
-            var t = WebUtility.HtmlDecode(text.ToString());
+            var t = Decode(text.ToString());
             var cur = Current();
             if (cur.Tag is "table" or "tbody" or "thead" or "tfoot" or "tr" && !HtmlBuilder.IsHtmlWhiteSpace(t))
             {
@@ -84,6 +84,7 @@ public static class HtmlParser
                     return;
                 }
             }
+            cur = AttachTarget(cur);
             if (cur.Children.Count > 0 && cur.Children[^1].IsText) cur.Children[^1].Text += t;
             else cur.Children.Add(new HtmlNode { Text = t, Parent = cur });
             text.Clear();
@@ -176,7 +177,7 @@ public static class HtmlParser
                         aval = html.Substring(vs, p - vs);
                     }
                 }
-                if (aname.Length > 0 && !node.Attributes.ContainsKey(aname)) node.Attributes[aname] = WebUtility.HtmlDecode(aval);
+                if (aname.Length > 0 && !node.Attributes.ContainsKey(aname)) node.Attributes[aname] = Decode(aval);
             }
             i = p;
             FlushText();
@@ -216,7 +217,7 @@ public static class HtmlParser
                 int e = html.IndexOf("</" + tag, i, StringComparison.OrdinalIgnoreCase);
                 if (e < 0) e = n;
                 var raw = html.Substring(i, e - i);
-                node.Children.Add(new HtmlNode { Text = tag == "textarea" || tag == "title" ? WebUtility.HtmlDecode(raw) : raw, Parent = node });
+                node.Children.Add(new HtmlNode { Text = tag == "textarea" || tag == "title" ? Decode(raw) : raw, Parent = node });
                 int close = html.IndexOf('>', e);
                 i = close < 0 ? n : close + 1;
                 continue;
@@ -274,8 +275,53 @@ public static class HtmlParser
         html.Children.Add(body);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex NumericRef =
+        new(@"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // HTML5 "numeric character reference end state": C1 codes 0x80-0x9F mean Windows-1252 characters
+    private static readonly int[] C1 =
+    {
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178
+    };
+
+    /// <summary>Decodes character references like an HTML5 parser: numeric references to 0, surrogates or values above
+    /// U+10FFFF become U+FFFD, 0x80-0x9F the Windows-1252 characters, and the final ';' may be missing.</summary>
+    internal static string Decode(string s)
+    {
+        if (s.IndexOf("&#", StringComparison.Ordinal) >= 0)
+            s = NumericRef.Replace(s, m =>
+            {
+                string digits = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                int radix = m.Groups[1].Success ? 16 : 10;
+                long cp = 0;
+                foreach (char c in digits)
+                {
+                    cp = cp * radix + (c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+                    if (cp > 0x10FFFF) break;
+                }
+                if (cp == 0 || cp > 0x10FFFF || cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
+                else if (cp >= 0x80 && cp <= 0x9F) cp = C1[cp - 0x80];
+                return "&#x" + cp.ToString("X", System.Globalization.CultureInfo.InvariantCulture) + ";";
+            });
+        return WebUtility.HtmlDecode(s);
+    }
+
+    /// <summary>Deepest element nesting kept in the tree (Blink's kMaximumHTMLParserDOMTreeDepth): a node that would
+    /// lie deeper is attached to the ancestor at this depth instead, so hostile input cannot overflow the stack later.</summary>
+    internal const int MaxTreeDepth = 512;
+
+    private static HtmlNode AttachTarget(HtmlNode parent)
+    {
+        int depth = 0;
+        for (var p = parent; p.Parent != null && depth <= MaxTreeDepth; p = p.Parent) depth++;
+        while (depth >= MaxTreeDepth && parent.Parent != null) { parent = parent.Parent; depth--; }
+        return parent;
+    }
+
     private static void AddElement(HtmlNode parent, HtmlNode node)
     {
+        parent = AttachTarget(parent);
         node.Parent = parent;
         parent.Children.Add(node);
     }

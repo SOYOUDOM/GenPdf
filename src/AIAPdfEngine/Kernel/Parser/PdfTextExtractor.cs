@@ -576,7 +576,7 @@ internal static class GlyphNames
         if (Map.TryGetValue(name, out var s)) return s;
         if (name.Length == 1) return name;
         if (name.StartsWith("uni") && name.Length >= 7 && int.TryParse(name.Substring(3, 4), System.Globalization.NumberStyles.HexNumber, null, out var u)) return ((char)u).ToString();
-        if (name.StartsWith("u") && name.Length >= 5 && int.TryParse(name.Substring(1), System.Globalization.NumberStyles.HexNumber, null, out var u2) && u2 < 0x110000) return char.ConvertFromUtf32(u2);
+        if (name.StartsWith("u") && name.Length >= 5 && int.TryParse(name.Substring(1), System.Globalization.NumberStyles.HexNumber, null, out var u2) && u2 < 0x110000 && (u2 < 0xD800 || u2 > 0xDFFF)) return char.ConvertFromUtf32(u2);
         int dot = name.IndexOf('.');
         if (dot > 0) return ToUnicode(name[..dot]);
         return "";

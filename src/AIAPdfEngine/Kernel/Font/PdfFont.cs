@@ -82,7 +82,7 @@ public abstract class PdfFont
                 yield return char.ConvertToUtf32(s[i], s[i + 1]);
                 i++;
             }
-            else yield return s[i];
+            else yield return char.IsSurrogate(s[i]) ? 0xFFFD : s[i]; // a lone surrogate is U+FFFD (WHATWG, browsers)
         }
     }
 }
@@ -417,10 +417,17 @@ public static class PdfFontFactory
     public static void Register(string path, string? alias = null)
     {
         var ttf = new TrueTypeFont(File.ReadAllBytes(path));
-        Registered[alias ?? ttf.PostScriptName] = path;
-        Registered[ttf.FamilyName] = Registered.GetValueOrDefault(ttf.FamilyName) ?? path;
+        lock (Registered) // shared by every thread (a web server converting in parallel)
+        {
+            Registered[alias ?? ttf.PostScriptName] = path;
+            Registered[ttf.FamilyName] = Registered.GetValueOrDefault(ttf.FamilyName) ?? path;
+        }
     }
-    public static PdfFont CreateRegisteredFont(string name) =>
-        Registered.TryGetValue(name, out var p) ? CreateFont(p) : CreateFont(name);
-    public static bool IsRegistered(string name) => Registered.ContainsKey(name);
+    public static PdfFont CreateRegisteredFont(string name)
+    {
+        string? p;
+        lock (Registered) Registered.TryGetValue(name, out p);
+        return p != null ? CreateFont(p) : CreateFont(name);
+    }
+    public static bool IsRegistered(string name) { lock (Registered) return Registered.ContainsKey(name); }
 }

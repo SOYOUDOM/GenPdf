@@ -10,7 +10,11 @@ public static class Filters
         return NetCompat.ZlibCompress(data);
     }
 
-    public static byte[] FlateDecode(byte[] data)
+    public static byte[] FlateDecode(byte[] data) => FlateDecode(data, long.MaxValue);
+
+    /// <summary>Inflates at most <paramref name="limit"/> bytes; more output (a decompression bomb) throws
+    /// <see cref="Exceptions.PdfException"/> instead of exhausting memory.</summary>
+    internal static byte[] FlateDecode(byte[] data, long limit, bool truncate = false)
     {
         if (data.Length < 2) return Array.Empty<byte>();
         // Skip the 2 byte zlib header and inflate raw data; tolerant of bad Adler checksums / truncation.
@@ -22,13 +26,28 @@ public static class Filters
         try
         {
             int n;
-            while ((n = d.Read(buf, 0, buf.Length)) > 0) output.Write(buf, 0, n);
+            while ((n = d.Read(buf, 0, buf.Length)) > 0)
+            {
+                // truncate: keep only the first limit bytes (e.g. PNG data beyond the image size)
+                if (truncate && output.Length + n >= limit) { output.Write(buf, 0, (int)(limit - output.Length)); break; }
+                CheckLimit(output.Length + n, limit);
+                output.Write(buf, 0, n);
+            }
         }
         catch (InvalidDataException) { /* return what we have */ }
         return output.ToArray();
     }
 
-    internal static byte[] Decode(byte[] data, PdfDictionary dict)
+    internal static void CheckLimit(long size, long limit)
+    {
+        if (size > limit)
+            throw new Exceptions.PdfException($"Decoded stream is larger than the allowed {limit} bytes (possible decompression bomb).");
+    }
+
+    internal static byte[] Decode(byte[] data, PdfDictionary dict) => Decode(data, dict, long.MaxValue);
+
+    /// <summary>Applies the stream's filters; the decoded data of every step may be at most <paramref name="limit"/> bytes.</summary>
+    internal static byte[] Decode(byte[] data, PdfDictionary dict, long limit)
     {
         var filter = dict.Get(PdfName.Filter);
         if (filter == null) return data;
@@ -39,11 +58,11 @@ public static class Filters
             PdfDictionary? parms = parmsObj is PdfArray pa ? (i < pa.Size() ? pa.Get(i) as PdfDictionary : null) : parmsObj as PdfDictionary;
             switch (filters[i].Value)
             {
-                case "FlateDecode": case "Fl": data = ApplyPredictor(FlateDecode(data), parms); break;
-                case "LZWDecode": case "LZW": data = ApplyPredictor(LzwDecode(data, parms?.GetAsInt(new PdfName("EarlyChange")) ?? 1), parms); break;
+                case "FlateDecode": case "Fl": data = ApplyPredictor(FlateDecode(data, limit), parms); break;
+                case "LZWDecode": case "LZW": data = ApplyPredictor(LzwDecode(data, parms?.GetAsInt(new PdfName("EarlyChange")) ?? 1, limit), parms); break;
                 case "ASCIIHexDecode": case "AHx": data = AsciiHexDecode(data); break;
-                case "ASCII85Decode": case "A85": data = Ascii85Decode(data); break;
-                case "RunLengthDecode": case "RL": data = RunLengthDecode(data); break;
+                case "ASCII85Decode": case "A85": data = Ascii85Decode(data); CheckLimit(data.Length, limit); break;
+                case "RunLengthDecode": case "RL": data = RunLengthDecode(data); CheckLimit(data.Length, limit); break;
                 default: return data; // image codecs (DCT, JPX, CCITT, JBIG2) are left encoded
             }
         }
@@ -58,8 +77,15 @@ public static class Filters
         int colors = parms.GetAsInt(new PdfName("Colors")) ?? 1;
         int bpc = parms.GetAsInt(new PdfName("BitsPerComponent")) ?? 8;
         int columns = parms.GetAsInt(new PdfName("Columns")) ?? 1;
-        int bpp = Math.Max(1, colors * bpc / 8);
-        int rowLen = (colors * bpc * columns + 7) / 8;
+        // Non-positive values take the defaults (ISO 32000-1 Table 8; pdf.js does the same).
+        if (colors < 1) colors = 1;
+        if (bpc < 1) bpc = 8;
+        if (columns < 1) columns = 1;
+        long rowLenL = ((long)colors * bpc * columns + 7) / 8;
+        if (rowLenL > int.MaxValue || (long)colors * bpc > 8L * int.MaxValue)
+            throw new InvalidDataException($"Predictor row of {rowLenL} bytes is too long.");
+        int bpp = (int)Math.Max(1, Math.Min(int.MaxValue, (long)colors * bpc / 8));
+        int rowLen = (int)rowLenL;
         if (predictor == 2) // TIFF
         {
             if (bpc != 8) return data;
@@ -68,7 +94,8 @@ public static class Filters
                 for (int i = bpp; i < rowLen; i++) r[row + i] = (byte)(r[row + i] + r[row + i - bpp]);
             return r;
         }
-        return PngUnfilter(data, rowLen, bpp, true);
+        // A row never holds more bytes than the data: a larger declared row is one partial row (no huge buffers).
+        return PngUnfilter(data, Math.Max(1, Math.Min(rowLen, data.Length)), bpp, true);
     }
 
     /// <summary>Reverses PNG row filters. When <paramref name="hasFilterByte"/> each row starts with a filter type byte.</summary>
@@ -167,7 +194,9 @@ public static class Filters
         return o.ToArray();
     }
 
-    public static byte[] LzwDecode(byte[] data, int earlyChange = 1)
+    public static byte[] LzwDecode(byte[] data, int earlyChange = 1) => LzwDecode(data, earlyChange, long.MaxValue);
+
+    internal static byte[] LzwDecode(byte[] data, int earlyChange, long limit)
     {
         var o = new MemoryStream();
         var table = new List<byte[]>(4096);
@@ -188,6 +217,7 @@ public static class Filters
                 if (code < table.Count) entry = table[code];
                 else if (prev != null) { entry = new byte[prev.Length + 1]; prev.CopyTo(entry, 0); entry[^1] = prev[0]; }
                 else return o.ToArray();
+                CheckLimit(o.Length + entry.Length, limit);
                 o.Write(entry);
                 if (prev != null)
                 {

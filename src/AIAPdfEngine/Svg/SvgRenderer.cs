@@ -31,6 +31,8 @@ internal sealed class SvgRenderer
     /// <summary>A viewBox for a root without one (an svg file used as an image scales with its intrinsic size).</summary>
     public float[]? ViewBoxOverride;
     private int _depth;
+    private int _instances;
+    internal const int MaxInstances = 200_000;
 
     public SvgRenderer(HtmlNode svgRoot, IEnumerable<CssStyleSheet>? sheets, Func<string, bool, bool, PdfFont?> font,
         IReadOnlyList<PdfFont>? fallbacks, Func<string, byte[]?> fetch)
@@ -179,6 +181,9 @@ internal sealed class SvgRenderer
     private void DrawNode(HtmlNode n, Style parent, bool fromUse = false)
     {
         if (_depth > 64) return; // reference loops
+        // <use> of <use> grows exponentially ("billion laughs"); like Firefox's use-element clone limit, stop drawing
+        // after a fixed number of element instances (real drawings stay far below it)
+        if (++_instances > MaxInstances) return;
         switch (n.Tag)
         {
             case "defs": case "style": case "title": case "desc": case "metadata": case "script": case "lineargradient":

@@ -1913,6 +1913,323 @@ Test("Third-party encrypted files with object streams (qpdf, owner password only
     }
 });
 
+// ---- audit regressions: hostile / corrupt input must fail cleanly, never crash, hang or exhaust memory -------------
+byte[] RawPdf(string contentObj, string extra = "")
+{
+    // hand-built one-page PDF; the page content is object 4
+    var objs = new List<string>
+    {
+        "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+        contentObj,
+    };
+    if (extra.Length > 0) objs.Add(extra);
+    var sb = new System.Text.StringBuilder("%PDF-1.7\n");
+    var offs = new List<int>();
+    for (int i = 0; i < objs.Count; i++) { offs.Add(sb.Length); sb.Append($"{i + 1} 0 obj\n{objs[i]}\nendobj\n"); }
+    int x = sb.Length;
+    sb.Append($"xref\n0 {objs.Count + 1}\n0000000000 65535 f \n");
+    foreach (var o in offs) sb.Append($"{o:D10} 00000 n \n");
+    sb.Append($"trailer\n<< /Size {objs.Count + 1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n");
+    return System.Text.Encoding.Latin1.GetBytes(sb.ToString());
+}
+byte[] RawStreamPdf(string dict, byte[] data)
+{
+    var head = RawPdf("<< /Length 30 >>\nstream\nBT /F1 12 Tf 10 10 Td (Hi) Tj ET\nendstream");
+    // replace the content stream by the given one (the reader repairs the xref offsets)
+    var s = System.Text.Encoding.Latin1.GetString(head);
+    int a = s.IndexOf("4 0 obj\n"), b = s.IndexOf("endobj\n", a) + 7;
+    var ms = new MemoryStream();
+    var pre = System.Text.Encoding.Latin1.GetBytes(s.Substring(0, a) + $"4 0 obj\n<< /Length {data.Length} {dict} >>\nstream\n");
+    ms.Write(pre, 0, pre.Length); ms.Write(data, 0, data.Length);
+    var post = System.Text.Encoding.Latin1.GetBytes("\nendstream\nendobj\n" + s.Substring(b));
+    ms.Write(post, 0, post.Length);
+    return ms.ToArray();
+}
+
+Test("Audit: deeply nested PDF arrays/dictionaries are refused instead of overflowing the stack", () =>
+{
+    // 100 000 levels used to kill the process with a StackOverflowException (it cannot be caught)
+    string deep(string o, string c) => string.Concat(Enumerable.Repeat(o, 100_000)) + "1" + string.Concat(Enumerable.Repeat(c, 100_000));
+    foreach (var obj in new[] { deep("[", "]"), deep("<< /A ", " >>") })
+    {
+        var pdf = RawPdf("<< /Length 30 >>\nstream\nBT /F1 12 Tf 10 10 Td (Hi) Tj ET\nendstream", obj);
+        Assert(Text(pdf) == "Hi", "the rest of the file stays readable");
+    }
+    var t = new PdfTokenizer(System.Text.Encoding.Latin1.GetBytes(deep("[", "]")));
+    bool threw = false;
+    try { t.ReadObject(); } catch (InvalidDataException) { threw = true; }
+    Assert(threw, "nesting deeper than PdfTokenizer.MaxNesting must throw InvalidDataException");
+    var ok = new PdfTokenizer(System.Text.Encoding.Latin1.GetBytes(string.Concat(Enumerable.Repeat("[", 500)) + string.Concat(Enumerable.Repeat("]", 500))));
+    Assert(ok.ReadObject() is PdfArray, "500 levels are still accepted");
+});
+
+Test("Audit: a Flate decompression bomb in a PDF stream throws PdfException instead of exhausting memory", () =>
+{
+    var zeros = new byte[64 << 20]; // 64 MB of zeros -> about 64 KB compressed, far above 100 x the file size
+    var bomb = Filters.FlateEncode(zeros);
+    var pdf = RawStreamPdf("/Filter /FlateDecode", bomb);
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = (PdfStream)d.GetPage(1).GetPdfObject().Get(PdfName.Contents)!;
+    bool threw = false;
+    try { st.GetBytes(); } catch (PdfException e) { threw = e.Message.Contains("decompression bomb"); }
+    Assert(threw, "the decode limit (iText: 100 x file size, at least ~21 MB) must stop the bomb");
+    // ordinary streams and streams built in memory are not limited
+    Assert(new PdfStream(zeros).GetBytes().Length == zeros.Length, "a stream created by the application has no limit");
+});
+
+Test("Audit: absurd predictor parameters are refused, odd ones take the defaults", () =>
+{
+    var comp = Filters.FlateEncode(new byte[100]);
+    var pdf = RawStreamPdf("/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 2147483647 /Colors 100 /BitsPerComponent 16 >>", comp);
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var st = (PdfStream)d.GetPage(1).GetPdfObject().Get(PdfName.Contents)!;
+    bool threw = false;
+    try { st.GetBytes(); } catch (InvalidDataException) { threw = true; }
+    Assert(threw, "a row of 400 GB must throw InvalidDataException, not OverflowException / OutOfMemoryException");
+    var row = new byte[] { 0, 1, 2, 3, 0, 1, 1, 1 }; // two PNG 'None' rows of 3 bytes
+    var parms = new PdfDictionary(); parms.Put(new PdfName("Predictor"), new PdfNumber(12)); parms.Put(new PdfName("Columns"), new PdfNumber(3));
+    parms.Put(new PdfName("Colors"), new PdfNumber(0)); // 0 = default 1 (pdf.js too)
+    var r = Filters.ApplyPredictor(row, parms);
+    Assert(r.SequenceEqual(new byte[] { 1, 2, 3, 1, 1, 1 }), string.Join(",", r));
+});
+
+Test("Audit: deeply nested HTML is kept at Blink's 512-level tree depth instead of overflowing the stack", () =>
+{
+    foreach (var tag in new[] { "div", "span", "b" })
+    {
+        var html = "<!DOCTYPE html><body>" + string.Concat(Enumerable.Repeat($"<{tag}>", 20_000)) + "x" + string.Concat(Enumerable.Repeat($"</{tag}>", 20_000)) + "<p>end</p>";
+        var t = Text(Html(html));
+        Assert(t.Contains("x") && t.Contains("end"), tag + ": " + t);
+    }
+    var root = AIAPdfEngine.Html.HtmlParser.Parse(string.Concat(Enumerable.Repeat("<div>", 600)) + "<p>deep</p>");
+    int depth = 0;
+    for (var n = root.Descendants().First(n => n.Tag == "p"); n.Parent != null; n = n.Parent) depth++;
+    // the parser keeps elements at MaxTreeDepth below the document; html and body are wrapped around afterwards
+    Assert(depth <= AIAPdfEngine.Html.HtmlParser.MaxTreeDepth + 2, "tree depth " + depth);
+    var shallow = AIAPdfEngine.Html.HtmlParser.Parse("<div><div><p>x</p></div></div>");
+    Assert(shallow.Descendants().First(n => n.Tag == "p").Parent!.Parent!.Tag == "div", "normal nesting is unchanged");
+});
+
+Test("Audit: lone UTF-16 surrogates in text are drawn as U+FFFD instead of crashing (HTML and Layout API)", () =>
+{
+    var t = Text(Html("<!DOCTYPE html><p>a \ud800 b \udc00 c 😀</p>"));
+    Assert(t.StartsWith("a ") && t.Contains(" b ") && t.Contains(" c"), t);
+    var font = PdfFontFactory.CreateFont(File.ReadAllBytes(khmerFont!));
+    var pdf = Make(doc => doc.Add(new Paragraph("name \ud800 x").SetFont(font)));
+    Assert(Text(pdf).Contains("name") && Text(pdf).Contains("\uFFFD"), Text(pdf));
+});
+
+Test("Audit: long descendant selectors on deep trees match in linear time (Blink's 'fails completely' rule)", () =>
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    // a selector that cannot match (no .nomatch ancestor) tried C(60, 20) ancestor combinations before the fix
+    var miss60 = ".nomatch " + string.Concat(Enumerable.Repeat("div ", 20)) + "p";
+    var sel = string.Concat(Enumerable.Repeat("div ", 40)) + "p";
+    var html = "<!DOCTYPE html><style>" + miss60 + "{color:#00ff00}" + sel + "{color:#ff0000} div > div p.x{color:#0000ff}</style>" +
+               string.Concat(Enumerable.Repeat("<div>", 60)) + "<p>red</p><p class=x>blue</p>";
+    var pdf = Html(html);
+    Assert(sw.ElapsedMilliseconds < 20_000, "took " + sw.ElapsedMilliseconds + " ms (exponential backtracking)");
+    using var d = new PdfDocument(new PdfReader(pdf));
+    var content = System.Text.Encoding.Latin1.GetString(d.GetPage(1).GetContentBytes());
+    Assert(content.Contains("1 0 0 rg") && content.Contains("0 0 1 rg") && !content.Contains("0 1 0 rg"), "matching rules still match, the other does not");
+    // misses stay misses: 'section div p' must not match without a section
+    var miss = Html("<!DOCTYPE html><style>section div p{color:#ff0000}</style><div><div><p>x</p></div></div>");
+    using var d2 = new PdfDocument(new PdfReader(miss));
+    Assert(!System.Text.Encoding.Latin1.GetString(d2.GetPage(1).GetContentBytes()).Contains("1 0 0 rg"), "no section ancestor: no match");
+});
+
+Test("Audit: @page margins larger than the page terminate (pdfHTML) and are ignored like Chrome (Chrome mode)", () =>
+{
+    const string html = "<!DOCTYPE html><style>@page{size:A4;margin:200mm}</style><p>margins eat the page</p><p>second</p>";
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var pdfHtml = Html(html, new AIAPdfEngine.Html.ConverterProperties());
+    Assert(sw.ElapsedMilliseconds < 20_000, "pdfHTML mode used to loop forever (orphans planning)");
+    Assert(new PdfDocument(new PdfReader(pdfHtml)).GetNumberOfPages() >= 1, "pages");
+    // Chrome (measured, Chrome 131+): an @page rule that leaves no page area is ignored - default page and margins
+    var chrome = Html(html);
+    using var d = new PdfDocument(new PdfReader(chrome));
+    Assert(d.GetNumberOfPages() == 1, "Chrome prints one page, got " + d.GetNumberOfPages());
+    Assert(Text(chrome) == "margins eat the page\nsecond", Text(chrome));
+    // a narrow but positive page area is kept (Chrome: margin 104mm on A4 still applies)
+    var narrow = Html("<!DOCTYPE html><style>@page{size:A4;margin:10mm 100mm}</style><p>ab</p>");
+    Assert(new PdfDocument(new PdfReader(narrow)).GetPage(1).GetPageSize().GetWidth() > 590, "A4 kept");
+});
+
+Test("Audit: SVG <use> expansion is bounded (billion laughs)", () =>
+{
+    var sb = new System.Text.StringBuilder("<!DOCTYPE html><svg width=100 height=100><defs><rect id=l0 width=1 height=1/>");
+    for (int i = 1; i < 30; i++) sb.Append($"<g id=l{i}><use href='#l{i - 1}'/><use href='#l{i - 1}'/></g>");
+    sb.Append("</defs><use href='#l29'/></svg><p>after</p>");
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var t = Text(Html(sb.ToString()));
+    Assert(sw.ElapsedMilliseconds < 20_000 && t.Contains("after"), sw.ElapsedMilliseconds + " ms");
+});
+
+Test("Audit: LocalResourceRetriever never follows a symbolic link out of the allowed folder", () =>
+{
+    var root = Path.Combine(Path.GetTempPath(), "aia-audit-" + Guid.NewGuid().ToString("N"));
+    var allowed = Path.Combine(root, "allowed"); var outside = Path.Combine(root, "outside");
+    Directory.CreateDirectory(allowed); Directory.CreateDirectory(outside);
+    try
+    {
+        File.WriteAllText(Path.Combine(outside, "secret.css"), "p{color:red}");
+        File.WriteAllText(Path.Combine(allowed, "ok.css"), "p{color:blue}");
+        try { Directory.CreateSymbolicLink(Path.Combine(allowed, "link"), outside); File.CreateSymbolicLink(Path.Combine(allowed, "file.css"), Path.Combine(outside, "secret.css")); }
+        catch (Exception) { return; } // no symlink privilege (Windows without developer mode)
+        var r = new AIAPdfEngine.Html.LocalResourceRetriever(allowed);
+        Uri U(string rel) => new(new Uri(allowed + Path.DirectorySeparatorChar), rel);
+        Assert(r.GetByteArrayByUrl(U("ok.css")) != null, "plain files load");
+        Assert(r.GetByteArrayByUrl(U("link/secret.css")) == null, "directory symlink followed");
+        Assert(r.GetByteArrayByUrl(U("file.css")) == null, "file symlink followed");
+    }
+    finally { Directory.Delete(root, true); }
+});
+
+Test("Audit: stamping an encrypted PDF opened with only the user password is refused (iText BadPasswordException)", () =>
+{
+    var src = Make(doc => doc.Add(new Paragraph("restricted")),
+        new WriterProperties().SetStandardEncryption(System.Text.Encoding.UTF8.GetBytes("u"), System.Text.Encoding.UTF8.GetBytes("o"), EncryptionConstants.ALLOW_PRINTING, EncryptionConstants.ENCRYPTION_AES_256));
+    bool threw = false;
+    try { using var st = new PdfDocument(new PdfReader(src, new ReaderProperties().SetPassword("u")), new PdfWriter(new MemoryStream())); }
+    catch (BadPasswordException e) { threw = e.Message == "PdfReader is not opened with owner password"; }
+    Assert(threw, "the user password alone would have produced an unprotected copy");
+    // the owner password and SetUnethicalReading(true) still work, and reading with the user password still works
+    using (var st = new PdfDocument(new PdfReader(src, new ReaderProperties().SetPassword("o")), new PdfWriter(new MemoryStream()))) { }
+    using (var st = new PdfDocument(new PdfReader(src, new ReaderProperties().SetPassword("u")).SetUnethicalReading(true), new PdfWriter(new MemoryStream()))) { }
+    Assert(Text(src, "u") == "restricted", "reading");
+});
+
+Test("Audit: corrupt PNG / BMP / JPEG headers throw InvalidDataException before allocating huge buffers", () =>
+{
+    byte[] Png(int w, int h, byte depth, byte color, byte[] idat)
+    {
+        var ms = new MemoryStream();
+        ms.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, 0, 8);
+        void Chunk(string type, byte[] d)
+        {
+            var len = new[] { (byte)(d.Length >> 24), (byte)(d.Length >> 16), (byte)(d.Length >> 8), (byte)d.Length };
+            ms.Write(len, 0, 4); ms.Write(System.Text.Encoding.ASCII.GetBytes(type), 0, 4); ms.Write(d, 0, d.Length); ms.Write(new byte[4], 0, 4);
+        }
+        Chunk("IHDR", new[] { (byte)(w >> 24), (byte)(w >> 16), (byte)(w >> 8), (byte)w, (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h, depth, color, (byte)0, (byte)0, (byte)0 });
+        Chunk("IDAT", idat); Chunk("IEND", Array.Empty<byte>());
+        return ms.ToArray();
+    }
+    var tiny = Filters.FlateEncode(new byte[] { 0, 0, 0, 0 });
+    var cases = new (string name, byte[] data)[]
+    {
+        ("65535 x 65535 from 20 bytes", Png(65535, 65535, 8, 6, tiny)),
+        ("2^31-1 x 2^31-1", Png(int.MaxValue, int.MaxValue, 16, 6, tiny)),
+        ("bit depth 7", Png(1, 1, 7, 2, tiny)),
+        ("zero width", Png(0, 1, 8, 2, tiny)),
+    };
+    foreach (var (name, data) in cases)
+    {
+        bool ok = false;
+        try { AIAPdfEngine.IO.Image.ImageDataFactory.Create(data); } catch (InvalidDataException) { ok = true; }
+        Assert(ok, "PNG " + name);
+    }
+    var good = AIAPdfEngine.IO.Image.ImageDataFactory.Create(Png(1, 1, 8, 2, Filters.FlateEncode(new byte[] { 0, 255, 0, 0 })));
+    Assert(good.GetWidth() == 1 && good.GetHeight() == 1, "a valid 1x1 PNG still decodes");
+    var bmp = new byte[60]; bmp[0] = (byte)'B'; bmp[1] = (byte)'M';
+    BitConverter.GetBytes(54).CopyTo(bmp, 10); BitConverter.GetBytes(40).CopyTo(bmp, 14);
+    BitConverter.GetBytes(int.MaxValue).CopyTo(bmp, 18); BitConverter.GetBytes(int.MinValue).CopyTo(bmp, 22);
+    BitConverter.GetBytes((short)24).CopyTo(bmp, 28);
+    bool bmpOk = false;
+    try { AIAPdfEngine.IO.Image.ImageDataFactory.Create(bmp); } catch (InvalidDataException) { bmpOk = true; }
+    Assert(bmpOk, "BMP with int.MinValue height");
+    var jpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, (byte)'J', (byte)'F', (byte)'I', (byte)'F' };
+    bool jpgOk = false;
+    try { AIAPdfEngine.IO.Image.ImageDataFactory.Create(jpeg); } catch (InvalidDataException) { jpgOk = true; }
+    Assert(jpgOk, "truncated JFIF header");
+});
+
+Test("Audit: corrupt fonts throw InvalidDataException (table outside the file, unitsPerEm 0, rule-count explosion)", () =>
+{
+    var src = File.ReadAllBytes(khmerFont!);
+    int numTables = (src[4] << 8) | src[5];
+    var bad = (byte[])src.Clone();
+    bad[12 + 8] = 0x7F; // first table record's offset -> far outside the file
+    bool threw = false;
+    try { new TrueTypeFont(bad); } catch (InvalidDataException) { threw = true; }
+    Assert(threw, "table offset outside the file");
+    int head = -1;
+    for (int i = 0; i < numTables; i++) if (System.Text.Encoding.ASCII.GetString(src, 12 + i * 16, 4) == "head") head = (int)((uint)(src[12 + i * 16 + 8] << 24) | (uint)(src[12 + i * 16 + 9] << 16) | (uint)(src[12 + i * 16 + 10] << 8) | src[12 + i * 16 + 11]);
+    var zeroUpm = (byte[])src.Clone(); zeroUpm[head + 18] = 0; zeroUpm[head + 19] = 0;
+    threw = false;
+    try { new TrueTypeFont(zeroUpm); } catch (InvalidDataException) { threw = true; }
+    Assert(threw, "unitsPerEm 0 would make every width NaN/infinite");
+    // a GSUB whose context rule counts multiply to billions is dropped (the font still works, unshaped)
+    var gsub = new byte[64];
+    void W16(int o, int v) { gsub[o] = (byte)(v >> 8); gsub[o + 1] = (byte)v; }
+    W16(0, 1); W16(4, 10); W16(6, 12); W16(8, 14); W16(10, 0); W16(12, 0); W16(14, 1); W16(16, 4); // 1 lookup at 18
+    W16(18, 5); W16(20, 0); W16(22, 1); W16(24, 6); // type 5, 1 subtable at 24
+    W16(24, 1); W16(26, 0); W16(28, 0xFFFF); // format 1, coverage 0, 65535 rule sets all pointing at offset 0 (count 1, rule 0xFFFF...)
+    Assert(AIAPdfEngine.Kernel.Font.Shaping.LayoutTable.Parse(gsub, false) is var lt && (lt == null || lt.ToString() != null), "no OutOfMemoryException");
+});
+
+Test("Audit: HTML5 numeric character references (0, surrogates, > U+10FFFF, C1 codes, missing ';')", () =>
+{
+    var t = Text(Html("<!DOCTYPE html><p>[&#0;][&#xD800;][&#99999999999;][&#x110000;][&#128;][&#65][&#x1F600;][&amp;#65;]</p>"));
+    Assert(t == "[\uFFFD][\uFFFD][\uFFFD][\uFFFD][€][A][😀][&#65;]", t);
+});
+
+Test("Audit: counter styles fall back to decimal outside their range; counters saturate like Chrome", () =>
+{
+    Assert(List.Number(ListNumberingType.ROMAN_UPPER, 4000) == "4000" && List.Number(ListNumberingType.ROMAN_UPPER, 3999) == "MMMCMXCIX", "roman range 1-3999");
+    Assert(List.Number(ListNumberingType.ROMAN_LOWER, 0) == "0" && List.Number(ListNumberingType.ENGLISH_LOWER, 0) == "0" && List.Number(ListNumberingType.ENGLISH_UPPER, -3) == "-3", "alphabetic >= 1");
+    Assert(List.Number(ListNumberingType.ENGLISH_LOWER, 27) == "aa" && List.Number(ListNumberingType.GREEK_LOWER, 0) == "0", "in range unchanged");
+    var t = Text(Html("<!DOCTYPE html><ol start=2147483647><li>a</li><li>b</li></ol><ol type=I start=-5><li>x</li></ol><ol type=I start=1000000><li>r</li></ol>"));
+    Assert(t == "2147483647. a\n2147483647. b\n-5. x\n1000000. r", t);
+    var k = Text(Html("<!DOCTYPE html><style>p{counter-reset:c -12}p::before{content:counter(c, khmer)}</style><p>x</p>"));
+    Assert(k == "-១២x", k);
+});
+
+Test("Audit: PdfFontFactory.Register / CreateRegisteredFont are safe from many threads", () =>
+{
+    var path = khmerFont!;
+    var errors = 0;
+    System.Threading.Tasks.Parallel.For(0, 200, i =>
+    {
+        try { PdfFontFactory.Register(path, "audit-" + i); _ = PdfFontFactory.IsRegistered("audit-" + (i / 2)); PdfFontFactory.CreateRegisteredFont("audit-" + i); }
+        catch (Exception) { System.Threading.Interlocked.Increment(ref errors); }
+    });
+    Assert(errors == 0, errors + " threads failed");
+});
+
+Test("Audit: nested flex boxes and inline-blocks lay out in polynomial time (each level was laid out twice)", () =>
+{
+    foreach (var open in new[] { "<div style='display:flex'>", "<span style='display:inline-block'>" })
+    {
+        string html = "<!DOCTYPE html><body>" + string.Concat(Enumerable.Repeat(open, 60)) + "deep text";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // before the fix: 24 nested flex boxes took minutes, 20 inline-blocks more than a minute
+        var t = System.Threading.Tasks.Task.Run(() => { Html(html); return Text(Html(html, new AIAPdfEngine.Html.ConverterProperties())); });
+        Assert(t.Wait(60000), open + ": 60 levels did not finish within 60 s");
+        Assert(t.Result.Contains("deep text"), t.Result);
+        Console.WriteLine($"        {open} ×60: {sw.ElapsedMilliseconds} ms (both modes)");
+    }
+});
+
+Test("Audit: deep HTML on a small-stack thread (IIS: 256 KB) throws InsufficientExecutionStackException, never a stack overflow", () =>
+{
+    Exception? error = null; byte[]? small = null;
+    var th = new System.Threading.Thread(() =>
+    {
+        try
+        {
+            // a normal document still converts on a 256 KB stack
+            small = Html("<!DOCTYPE html><body>" + string.Concat(Enumerable.Repeat("<div><table><tr><td>", 5)) + "ok");
+            // 500 nested tables: a StackOverflowException here would end the whole process (it cannot be caught)
+            Html("<!DOCTYPE html><body>" + string.Concat(Enumerable.Repeat("<table><tr><td>", 500)) + "x");
+        }
+        catch (Exception e) { error = e; }
+    }, 256 * 1024);
+    th.Start(); th.Join();
+    Assert(small != null && Text(small).Contains("ok"), "a shallow document converts on a 256 KB stack");
+    Assert(error is InsufficientExecutionStackException, "expected InsufficientExecutionStackException, got " + (error?.GetType().Name ?? "no exception"));
+});
+
 // ---- external files ---------------------------------------------------------------------------------
 if (args.Length > 0 && Directory.Exists(args[0]))
 {
