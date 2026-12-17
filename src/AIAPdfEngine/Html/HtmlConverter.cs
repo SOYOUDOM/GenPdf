@@ -70,7 +70,7 @@ public class ConverterProperties
     /// allow-list) to load http(s) resources. <c>data:</c> URIs are always decoded.
     /// </summary>
     public ConverterProperties SetResourceRetriever(IResourceRetriever retriever) { Retriever = retriever; return this; }
-    /// <summary>Page size when the CSS has no @page size (default A4).</summary>
+    /// <summary>Page size when the CSS has no @page size (default: the PdfDocument's default page size, A4 unless set).</summary>
     public ConverterProperties SetDefaultPageSize(PageSize size) { PageSize = size; return this; }
     /// <summary>
     /// Page margin in points when the CSS has no @page margin. Default: pdfHTML mode 36pt; Chrome mode 28pt (1cm truncated
@@ -146,7 +146,9 @@ public static class HtmlConverter
     /// <summary>Converts and returns the open <see cref="Document"/> so more content can be added before closing.</summary>
     public static Document ConvertToDocument(string html, PdfDocument pdf, ConverterProperties? props = null)
     {
-        var b = new HtmlBuilder(props ?? new ConverterProperties());
+        // like pdfHTML: without CSS @page size (and ConverterProperties.SetDefaultPageSize) the pages take the PdfDocument's
+        // default page size, e.g. pdfDoc.SetDefaultPageSize(PageSize.A4.Rotate()) for landscape
+        var b = new HtmlBuilder(props ?? new ConverterProperties(), pdf.GetDefaultPageSize());
         var root = HtmlParser.Parse(html);
         b.Prepare(root);
         var real = b.PageSize;
@@ -266,10 +268,10 @@ internal sealed partial class HtmlBuilder
     /// <summary>Page 1's margins (top, right, bottom, left, padding included) when <c>@page :first</c> changes them, else null.</summary>
     public float[]? FirstPageMargins;
 
-    public HtmlBuilder(ConverterProperties props)
+    public HtmlBuilder(ConverterProperties props, PageSize? documentPageSize = null)
     {
         _props = props;
-        SetViewport(props.PageSize ?? PageSize.A4, props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28));
+        SetViewport(props.PageSize ?? documentPageSize ?? PageSize.A4, props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28), props.Margin ?? (props.PdfHtml ? 36 : 28));
         _fonts = props.Fonts?.ForDocument() ?? new DefaultFontProvider(registerShippedFonts: true);
         // Chrome mode always has the standard fonts; pdfHTML uses only the provider's fonts (new FontProvider() + AddDirectory:
         // unknown families get the best-ranked registered face, like iText's FontSelector) unless it has none at all
@@ -277,7 +279,7 @@ internal sealed partial class HtmlBuilder
         _baseDir = props.BaseUri ?? Directory.GetCurrentDirectory();
         // The default retriever is fixed to the base folder given by the caller; <base href> in the HTML cannot widen it.
         _retriever = props.Retriever ?? (IsRemote(_baseDir) ? null : new LocalResourceRetriever(_baseDir));
-        if (props.PageSize != null) PageSize = props.PageSize;
+        PageSize = props.PageSize ?? documentPageSize ?? PageSize.A4;
         if (props.Margin is float m) MarginTop = MarginRight = MarginBottom = MarginLeft = m;
     }
 

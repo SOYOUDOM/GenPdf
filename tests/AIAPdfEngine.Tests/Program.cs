@@ -1135,6 +1135,33 @@ Test("HTML: no-break spaces made from white-space:nowrap spaces draw the space g
     Assert(Ops("<p>a&nbsp;b</p>", false).Contains(Hex(nbsp)), "pdfHTML: &nbsp; drawn with the font's U+00A0 glyph (iText)");
 });
 
+Test("HTML: pages take the PdfDocument's default page size (pdfDoc.SetDefaultPageSize(A4.Rotate()) = landscape, like pdfHTML); CSS @page size wins", () =>
+{
+    float[] Size(string html, bool chrome)
+    {
+        var ms = new MemoryStream();
+        var writer = new PdfWriter(ms);
+        writer.SetCloseStream(false);
+        using (var pdfDoc = new PdfDocument(writer))
+        {
+            pdfDoc.SetDefaultPageSize(PageSize.A4.Rotate());
+            var props = new AIAPdfEngine.Html.ConverterProperties();
+            if (chrome) props.SetRenderingMode(AIAPdfEngine.Html.HtmlRenderingMode.Chrome);
+            using (var document = AIAPdfEngine.Html.HtmlConverter.ConvertToDocument(html, pdfDoc, props)) { }
+        }
+        using var d = new PdfDocument(new PdfReader(ms.ToArray()));
+        var r = d.GetPage(1).GetPageSize();
+        return new[] { r.GetWidth(), r.GetHeight() };
+    }
+    foreach (var chrome in new[] { false, true })
+    {
+        var s = Size("<!DOCTYPE html><body><p>landscape</p></body>", chrome);
+        Assert(Math.Abs(s[0] - 842) < 1 && Math.Abs(s[1] - 595) < 1, $"landscape {s[0]}x{s[1]}");
+    }
+    var p = Size("<!DOCTYPE html><head><style>@page{size:A4 portrait}</style></head><body><p>x</p></body>", false);
+    Assert(Math.Abs(p[0] - 595) < 1 && Math.Abs(p[1] - 842) < 1, $"@page size wins: {p[0]}x{p[1]}");
+});
+
 Test("Built-in fonts: Khmer without any font setup is drawn with the embedded Hanuman (HTML both modes, Layout API), never '?' or boxes", () =>
 {
     const string kh = "សួស្តីពិភពលោក";
